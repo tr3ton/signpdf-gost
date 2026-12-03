@@ -236,6 +236,12 @@ internal static unsafe class WindowsCrypto
         }
     }
 
-    private static CryptographicException LastError(string operation) =>
-        new($"{operation} failed (0x{Marshal.GetLastPInvokeError():X8}).");
+    private static CryptographicException LastError(string operation)
+    {
+        int error = Marshal.GetLastPInvokeError();
+        string diagnostic = operation == nameof(CryptSignMessage) && error == 1627
+            ? " Check the CryptoPro CSP license and access to the selected key."
+            : "";
+        return new CryptographicException($"{operation} failed (0x{error:X8}).{diagnostic}");
+    }
 }

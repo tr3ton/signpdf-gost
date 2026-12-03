@@ -539,10 +539,11 @@ def sign_pdf(source, output, field, existing, dotnet, assembly, *,
             else:
                 command_name = "sign-detached-test-pades-rsa" if pades else "sign-detached-test-rsa"
                 sign_args = [command_name, str(data), str(cms)]
-            subprocess.run([*command, *sign_args], check=True,
-                           stdout=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
-            subprocess.run([*command, "verify-detached", str(data), str(cms)], check=True,
-                           stdout=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+            for arguments in (sign_args, ["verify-detached", str(data), str(cms)]):
+                result = subprocess.run([*command, *arguments], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True, creationflags=CREATE_NO_WINDOW)
+                if result.returncode:
+                    raise ValueError(result.stderr.strip() or f"CMS backend failed (exit {result.returncode}).")
             embedder.send(cms.read_bytes())
         result = stream.getvalue()
 
