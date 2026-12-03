@@ -16,11 +16,12 @@ import sys
 import tempfile
 
 from asn1crypto import parser as asn1_parser
+from pyhanko.pdf_utils import generic
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.pdf_utils.layout import AxisAlignment, Margins, SimpleBoxLayoutRule
 from pyhanko.sign.diff_analysis import DEFAULT_DIFF_POLICY
-from pyhanko.sign.fields import MDPPerm, SigFieldSpec, SigSeedSubFilter, enumerate_sig_fields
+from pyhanko.sign.fields import FieldMDPSpec, MDPPerm, SigFieldSpec, SigSeedSubFilter, enumerate_sig_fields
 from pyhanko.sign.general import extract_certificate_info
 from pyhanko.sign.signers.cms_embedder import PdfCMSEmbedder, SigAppearanceSetup, SigIOSetup, SigObjSetup
 from pyhanko.sign.signers.pdf_byterange import SignatureObject
@@ -177,7 +178,7 @@ def windows_verify_pdf(signature, dotnet, assembly):
     return None, None, reason or "Windows verification did not complete."
 
 
-def check_document_permissions(reader, existing):
+def check_document_permissions(reader, field, existing):
     permission_reference = None
     if "/Perms" in reader.root:
         permissions = reader.root["/Perms"]
@@ -186,17 +187,33 @@ def check_document_permissions(reader, existing):
         permission_reference = permissions.get_value_as_reference("/DocMDP")
     certification_found = False
     for previous in reader.embedded_signatures:
-        refs = previous.sig_object.get("/Reference", [])
-        if "/Lock" in previous.sig_field or previous.fieldmdp is not None:
-            raise ValueError("Existing field locks require separate policy checks.")
-        if permission_reference is not None and previous.sig_object.container_ref == permission_reference:
-            if certification_found or len(refs) != 1 or refs[0].get("/TransformMethod") != "/DocMDP":
+        refs = previous.sig_object["/Reference"] if "/Reference" in previous.sig_object else ()
+        transforms = [ref.get_object().get("/TransformMethod") for ref in refs]
+        is_certification = permission_reference is not None and previous.sig_object.container_ref == permission_reference
+        allowed = {"/DocMDP", "/FieldMDP"} if is_certification else {"/FieldMDP"}
+        if set(transforms) - allowed or len(transforms) != len(set(transforms)):
+            raise ValueError("Unsupported or duplicate signature transforms.")
+        if is_certification:
+            if certification_found or "/DocMDP" not in transforms:
                 raise ValueError("Unsupported certification transforms.")
             if previous.docmdp_level not in (MDPPerm.FILL_FORMS, MDPPerm.ANNOTATE):
                 raise ValueError("The PDF certification prevents signing an existing field.")
             certification_found = True
-        elif "/Reference" in previous.sig_object:
-            raise ValueError("Existing signature transforms require separate policy checks.")
+        lock = previous.sig_field["/Lock"] if "/Lock" in previous.sig_field else None
+        if "/FieldMDP" in transforms:
+            policy = previous.fieldmdp
+            if policy.fields is not None and (
+                not isinstance(policy.fields, generic.ArrayObject)
+                or not all(isinstance(name, generic.TextStringObject) and name for name in policy.fields)
+            ):
+                raise ValueError("Invalid FieldMDP field list.")
+            if lock is not None:
+                if "/P" in lock or FieldMDPSpec.from_pdf_object(lock) != policy:
+                    raise ValueError("The signature field lock differs from the signed policy.")
+            if not existing or policy.is_locked(field):
+                raise ValueError("FieldMDP only permits signing an existing, unlocked field.")
+        elif lock is not None or ("/Reference" in previous.sig_object and not transforms):
+            raise ValueError("Unsupported signature lock or empty transform list.")
     if permission_reference is not None and not certification_found:
         raise ValueError("The referenced certification signature could not be established.")
 
@@ -204,7 +221,7 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
     writer = IncrementalPdfFileWriter(io.BytesIO(source), strict=True)
     if writer.prev.security_handler is not None:
         raise ValueError("Encrypted PDFs are outside the signing prototype.")
-    check_document_permissions(writer.prev, existing)
+    check_document_permissions(writer.prev, field, existing)
 
     if not existing and any(enumerate_sig_fields(writer, with_name=field)):
         raise ValueError("Field already exists. Select it with --existing.")

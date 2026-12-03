@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
-from pyhanko.sign.fields import MDPPerm
+from pyhanko.sign.fields import FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec
 from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
@@ -49,10 +49,47 @@ def check_docmdp(dotnet, assembly):
                 raise AssertionError("A new field bypassed the certification policy.")
 
 
+def check_fieldmdp(dotnet, assembly):
+    name = subject("Synthetic PDF field lock")
+    signing_key = key()
+    cert = make_certificate(name, signing_key, name, signing_key, datetime.now(timezone.utc))
+    signer = SimpleSigner(cert, private_data(signing_key), SimpleCertificateStore())
+    scenarios = (
+        (FieldMDPAction.ALL, None, False),
+        (FieldMDPAction.INCLUDE, ["Existing"], False),
+        (FieldMDPAction.INCLUDE, ["Certification"], True),
+        (FieldMDPAction.EXCLUDE, ["Existing"], True),
+        (FieldMDPAction.EXCLUDE, ["Certification"], False),
+    )
+    for action, fields, allowed in scenarios:
+        for certify in (False, True):
+            metadata = PdfSignatureMetadata(field_name="Certification", certify=certify,
+                                            docmdp_permissions=MDPPerm.FILL_FORMS)
+            spec = SigFieldSpec("Certification", field_mdp_spec=FieldMDPSpec(action, fields))
+            signed = PdfSigner(metadata, signer, new_field_spec=spec).sign_pdf(
+                IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
+            ).getvalue()
+            with tempfile.TemporaryDirectory() as work:
+                output = Path(work) / "second.pdf"
+                if allowed:
+                    reports = sign_pdf(signed, output, "Existing", True, dotnet, assembly)
+                    assert output.read_bytes().startswith(signed)
+                    assert all(item["docmdp_ok"] and item["cryptographically_valid"] for item in reports)
+                else:
+                    try:
+                        sign_pdf(signed, output, "Existing", True, dotnet, assembly)
+                    except ValueError as error:
+                        assert "unlocked field" in str(error), error
+                        assert not output.exists()
+                    else:
+                        raise AssertionError("A locked field was signed.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", required=True, type=Path)
     args = parser.parse_args()
     check_docmdp(args.dotnet, args.assembly)
-    print("PASS: DocMDP permits existing-field signing only when authorised by the certification.")
+    check_fieldmdp(args.dotnet, args.assembly)
+    print("PASS: DocMDP and FieldMDP permit signing only in authorised existing fields.")
