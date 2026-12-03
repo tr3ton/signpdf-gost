@@ -1,0 +1,79 @@
+name: Published MSI acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version, without the v prefix
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-2025
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Download and verify published MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Invalid release version.'
+          }
+          $file = "SignPDF-GOST-$env:RELEASE_VERSION-win-x64.msi"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:RELEASE_VERSION/$file"
+          $msi = Join-Path $env:RUNNER_TEMP $file
+          Invoke-WebRequest $url -OutFile $msi
+          $checksum = (Invoke-WebRequest "$url.sha256").Content
+          if ($checksum -is [byte[]]) { $checksum = [Text.Encoding]::ASCII.GetString($checksum) }
+          $expected = ($checksum.Trim() -split '\s+')[0]
+          if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Published MSI does not match the SHA-256 checksum.'
+          }
+          "SIGNPDF_TEST_MSI=$msi" >> $env:GITHUB_ENV
+      - name: Install, check RSA signing, and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:ProgramFiles 'SignPDF-GOST'
+          if (Test-Path -LiteralPath $app) { throw 'SignPDF ГОСТ is already present on the runner.' }
+          $installLog = Join-Path $env:RUNNER_TEMP 'signpdf-install.log'
+          $removeLog = Join-Path $env:RUNNER_TEMP 'signpdf-remove.log'
+          $msi = $env:SIGNPDF_TEST_MSI
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$installLog`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI installation failed with code $($install.ExitCode)." }
+          try {
+            $desktop = Join-Path $app 'SignPdfGost.Desktop.exe'
+            $backend = Join-Path $app 'backend/SignPdfGost.exe'
+            $python = Join-Path $app 'python/python.exe'
+            $fixture = Join-Path $env:RUNNER_TEMP 'signpdf-fixture.pdf'
+            $signed = Join-Path $env:RUNNER_TEMP 'signpdf-signed.pdf'
+            if (!(Test-Path -LiteralPath $desktop -PathType Leaf)) { throw 'Installed desktop executable is missing.' }
+            & $backend self-test $fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Installed backend self-test failed.' }
+            $smoke = Start-Process $desktop -ArgumentList "--sign-smoke `"$fixture`" `"$signed`"" -Wait -PassThru
+            if ($smoke.ExitCode -ne 0 -or !(Test-Path -LiteralPath $signed -PathType Leaf)) {
+              throw "Installed desktop signing test failed with code $($smoke.ExitCode)."
+            }
+            $result = & $python -B (Join-Path $app 'tools/pdf_workbench.py') inspect $signed --assembly $backend
+            if ($LASTEXITCODE -ne 0) { throw 'Installed PDF verifier failed.' }
+            $signatures = ($result -join [Environment]::NewLine) | ConvertFrom-Json
+            if (!$signatures -or ($signatures | Where-Object { !$_.cryptographically_valid })) {
+              throw 'The installed application did not produce a verified signature.'
+            }
+          }
+          finally {
+            $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart /l*v `"$removeLog`"" -Wait -PassThru
+            if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $app)) {
+              throw "MSI uninstall did not remove the application directory. Exit code: $($remove.ExitCode)."
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: msi-logs
+          path: ${{ runner.temp }}/signpdf-*.log
