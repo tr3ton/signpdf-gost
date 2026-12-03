@@ -105,14 +105,17 @@ internal sealed record PdfToolchain(string Python, string Workbench, string Dotn
         await RunAsync([.. arguments], JsonSerializer.Serialize(profile));
     }
 
-    internal async Task RunBatchAsync(string manifest, string report, string cancel)
+    internal async Task RunBatchAsync(string manifest, string report, string cancel, string? testThumbprint)
     {
-        await RunAsync(
-        [
+        var arguments = new List<string>
+        {
             Path.Combine(Path.GetDirectoryName(Workbench)!, "pdf_batch.py"),
             "run", manifest, "--report", report, "--cancel-file", cancel,
             "--dotnet", Dotnet, "--assembly", Assembly, "--confirm-queue"
-        ], acceptedExitCode: 1);
+        };
+        if (testThumbprint is not null)
+            arguments.AddRange(["--test-thumbprint", testThumbprint, "--confirm-test-key"]);
+        await RunAsync([.. arguments], acceptedExitCode: 1);
     }
     internal async Task<string> ExportMchdAsync(string pdf, string hash, string xml, string signature, string schema,
         string output, string field, string power)

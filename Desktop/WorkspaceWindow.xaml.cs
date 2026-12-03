@@ -72,9 +72,14 @@ public partial class WorkspaceWindow : Window
 
     private void OpenBatch(object sender, RoutedEventArgs args)
     {
+        if (!HasTestSelection)
+        {
+            Status.Text = "Для пакетного теста ГОСТ выберите разрешённый сертификат.";
+            return;
+        }
         try
         {
-            new BatchWindow(PdfToolchain.Discover(), profile) { Owner = this }.ShowDialog();
+            new BatchWindow(PdfToolchain.Discover(), profile, SelectedThumbprint) { Owner = this }.ShowDialog();
         }
         catch (Exception error)
         {

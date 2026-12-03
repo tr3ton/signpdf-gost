@@ -18,6 +18,7 @@ public partial class BatchWindow : Window
 {
     private readonly PdfToolchain toolchain;
     private readonly StampProfile profile;
+    private readonly string? testThumbprint;
     private readonly DirectoryInfo work = Directory.CreateTempSubdirectory("signpdf-batch-");
     private readonly HashSet<string> inputs = new(StringComparer.OrdinalIgnoreCase);
     private string? destination;
@@ -31,11 +32,15 @@ public partial class BatchWindow : Window
     private string ReviewedPath => Path.Combine(work.FullName, "reviewed.json");
     private string CancelPath => Path.Combine(work.FullName, "stop");
 
-    internal BatchWindow(PdfToolchain toolchain, StampProfile profile)
+    internal BatchWindow(PdfToolchain toolchain, StampProfile profile, string? testThumbprint = null)
     {
         this.toolchain = toolchain;
         this.profile = profile;
+        this.testThumbprint = testThumbprint;
         InitializeComponent();
+        SignatureMode.Text = testThumbprint is null
+            ? "Тестовое подписание временным ключом RSA."
+            : $"Тестовое подписание ГОСТ. Отпечаток выбранного сертификата: {testThumbprint}";
     }
 
     private void AddFiles(object sender, RoutedEventArgs args)
@@ -203,7 +208,8 @@ public partial class BatchWindow : Window
                 save.IsEnabled = move.IsEnabled = resize.IsEnabled = false;
                 try
                 {
-                    byte[] png = await toolchain.PreviewAsync(item.Input, item.SourceHash, (uint)page, placement, profile, null);
+                    byte[] png = await toolchain.PreviewAsync(item.Input, item.SourceHash, (uint)page, placement, profile,
+                        testThumbprint);
                     using var stream = new MemoryStream(png, writable: false);
                     var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                     mark.Source = decoder.Frames[0];
@@ -257,7 +263,8 @@ public partial class BatchWindow : Window
             return null;
         QueueGrid.CommitEdit(DataGridEditingUnit.Row, true);
         var rows = manifest["documents"]!.AsArray();
-        if (!items.Any(item => item.Selected))
+        int selectedCount = items.Count(item => item.Selected && item.Eligible);
+        if (selectedCount == 0)
         {
             StatusText.Text = "Отметьте хотя бы один PDF в списке.";
             return null;
@@ -265,8 +272,9 @@ public partial class BatchWindow : Window
         for (int index = 0; index < items.Length; index++)
         {
             var item = items[index];
-            rows[index]!["selected"] = item.Selected;
-            if (!item.Selected)
+            bool selected = item.Selected && item.Eligible;
+            rows[index]!["selected"] = selected;
+            if (!selected)
                 continue;
             if (!int.TryParse(item.Page, out int page) || page <= 0)
             {
@@ -280,6 +288,12 @@ public partial class BatchWindow : Window
                 ["viewport_box"] = new JsonArray(placement.X, placement.Y, placement.Width, placement.Height)
             };
         }
+        if (testThumbprint is not null && MessageBox.Show(this,
+                $"Выбрано PDF: {selectedCount}. Подтвердите разрешение на использование этого тестового ключа ГОСТ " +
+                $"для каждого выбранного файла.\n\nОтпечаток сертификата: {testThumbprint}",
+                "Пакетное тестовое подписание ГОСТ", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes)
+            return null;
         busy = signing = true;
         cancellationRequested = false;
         UpdateButtons();
@@ -289,7 +303,7 @@ public partial class BatchWindow : Window
             File.Delete(CancelPath);
             await File.WriteAllTextAsync(ReviewedPath, manifest.ToJsonString());
             StatusText.Text = "Идёт тестовое подписание. Можно остановить очередь после текущего файла.";
-            await toolchain.RunBatchAsync(ReviewedPath, report, CancelPath);
+            await toolchain.RunBatchAsync(ReviewedPath, report, CancelPath, testThumbprint);
             var results = JsonNode.Parse(await File.ReadAllTextAsync(report))!.AsObject();
             var statuses = results["documents"]!.AsArray();
             for (int index = 0; index < items.Length; index++)
