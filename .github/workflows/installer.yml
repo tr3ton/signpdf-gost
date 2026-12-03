@@ -7,6 +7,10 @@ on:
         description: Published version, without the v prefix
         required: true
         type: string
+      previous_version:
+        description: Optional published version to install before upgrading
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ jobs:
     runs-on: windows-2025
     env:
       RELEASE_VERSION: ${{ inputs.version }}
+      PREVIOUS_VERSION: ${{ inputs.previous_version }}
     steps:
       - name: Download and verify published MSI
         shell: pwsh
@@ -24,16 +29,28 @@ jobs:
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw 'Invalid release version.'
           }
-          $file = "SignPDF-GOST-$env:RELEASE_VERSION-win-x64.msi"
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:RELEASE_VERSION/$file"
-          $msi = Join-Path $env:RUNNER_TEMP $file
-          Invoke-WebRequest $url -OutFile $msi
-          $checksum = (Invoke-WebRequest "$url.sha256").Content
-          if ($checksum -is [byte[]]) { $checksum = [Text.Encoding]::ASCII.GetString($checksum) }
-          $expected = ($checksum.Trim() -split '\s+')[0]
-          if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Published MSI does not match the SHA-256 checksum.'
+          function Get-VerifiedInstaller($version) {
+            $file = "SignPDF-GOST-$version-win-x64.msi"
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$file"
+            $msi = Join-Path $env:RUNNER_TEMP $file
+            Invoke-WebRequest $url -OutFile $msi
+            $checksum = (Invoke-WebRequest "$url.sha256").Content
+            if ($checksum -is [byte[]]) { $checksum = [Text.Encoding]::ASCII.GetString($checksum) }
+            $expected = ($checksum.Trim() -split '\s+')[0]
+            if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $expected) {
+              throw "Published MSI $version does not match its SHA-256 checksum."
+            }
+            $msi
           }
+          if ($env:PREVIOUS_VERSION) {
+            if ($env:PREVIOUS_VERSION -notmatch '^\d+\.\d+\.\d+$' -or
+                [version]$env:PREVIOUS_VERSION -ge [version]$env:RELEASE_VERSION) {
+              throw 'The previous version must be lower than the release version.'
+            }
+            $oldMsi = Get-VerifiedInstaller $env:PREVIOUS_VERSION
+            "SIGNPDF_PREVIOUS_MSI=$oldMsi" >> $env:GITHUB_ENV
+          }
+          $msi = Get-VerifiedInstaller $env:RELEASE_VERSION
           "SIGNPDF_TEST_MSI=$msi" >> $env:GITHUB_ENV
       - name: Install, check RSA signing, and uninstall
         shell: pwsh
@@ -41,18 +58,31 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $app = Join-Path $env:ProgramFiles 'SignPDF-GOST'
           if (Test-Path -LiteralPath $app) { throw 'SignPDF ГОСТ is already present on the runner.' }
+          $desktop = Join-Path $app 'SignPdfGost.Desktop.exe'
+          if ($env:SIGNPDF_PREVIOUS_MSI) {
+            $previousLog = Join-Path $env:RUNNER_TEMP 'signpdf-previous.log'
+            $arguments = '/i "{0}" /qn /norestart /l*v "{1}"' -f $env:SIGNPDF_PREVIOUS_MSI, $previousLog
+            $previous = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+            if ($previous.ExitCode -ne 0) { throw "Previous MSI installation failed with code $($previous.ExitCode)." }
+            if ((Get-Item -LiteralPath $desktop).VersionInfo.FileVersion -ne "$env:PREVIOUS_VERSION.0") {
+              throw 'Installed executable does not match the previous release.'
+            }
+            "Installed previous release $env:PREVIOUS_VERSION."
+          }
           $installLog = Join-Path $env:RUNNER_TEMP 'signpdf-install.log'
           $removeLog = Join-Path $env:RUNNER_TEMP 'signpdf-remove.log'
           $msi = $env:SIGNPDF_TEST_MSI
           $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$installLog`"" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "MSI installation failed with code $($install.ExitCode)." }
           try {
-            $desktop = Join-Path $app 'SignPdfGost.Desktop.exe'
             $backend = Join-Path $app 'backend/SignPdfGost.exe'
             $python = Join-Path $app 'python/python.exe'
             $fixture = Join-Path $env:RUNNER_TEMP 'signpdf-fixture.pdf'
             $signed = Join-Path $env:RUNNER_TEMP 'signpdf-signed.pdf'
-            if (!(Test-Path -LiteralPath $desktop -PathType Leaf)) { throw 'Installed desktop executable is missing.' }
+            if ((Get-Item -LiteralPath $desktop).VersionInfo.FileVersion -ne "$env:RELEASE_VERSION.0") {
+              throw 'Installed executable does not match the requested release.'
+            }
+            "Installed release $env:RELEASE_VERSION."
             & $backend self-test $fixture
             if ($LASTEXITCODE -ne 0) { throw 'Installed backend self-test failed.' }
             $smoke = Start-Process $desktop -ArgumentList "--sign-smoke `"$fixture`" `"$signed`"" -Wait -PassThru
