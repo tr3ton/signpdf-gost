@@ -1,0 +1,25 @@
+<Window x:Class="SignPdfGost.Desktop.UpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Обновления SignPDF ГОСТ" Width="560" Height="295" MinWidth="490" MinHeight="270"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" Foreground="#182D44">
+    <DockPanel Margin="18">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Канал выпуска" FontWeight="SemiBold"/>
+            <ComboBox x:Name="Channel" SelectedIndex="0" Margin="0,6,0,10" SelectionChanged="ChangeChannel">
+                <ComboBoxItem Content="Стабильный"/>
+                <ComboBoxItem Content="Бета и стабильный"/>
+            </ComboBox>
+            <TextBlock x:Name="Message" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                       Text="Проверка использует настроенный репозиторий GitHub."/>
+            <TextBox x:Name="VersionPath" IsReadOnly="True" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,6,0,0"/>
+        </StackPanel>
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+            <Button x:Name="Check" Content="Проверить" Click="CheckUpdates" Padding="10,6" Margin="0,0,8,4"/>
+            <Button x:Name="Install" Content="Загрузить и проверить" Click="InstallUpdate" Padding="10,6" Margin="0,0,8,4" IsEnabled="False"/>
+            <Button x:Name="StartVersion" Content="Запустить версию" Click="LaunchVersion" Padding="10,6" Margin="0,0,8,4" IsEnabled="False"/>
+            <Button x:Name="Rollback" Content="Откатить" Click="RollbackUpdate" Padding="10,6" Margin="0,0,8,4"/>
+        </WrapPanel>
+        <Border/>
+    </DockPanel>
+</Window>

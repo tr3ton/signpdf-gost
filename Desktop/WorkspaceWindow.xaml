@@ -1,0 +1,193 @@
+<Window x:Class="SignPdfGost.Desktop.WorkspaceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SignPDF ГОСТ" Width="1160" Height="820" MinWidth="780" MinHeight="540"
+        WindowStartupLocation="CenterScreen" Background="#F4F7FA" FontFamily="Segoe UI" Foreground="#182D44">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="MinWidth" Value="38"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="#142F4B" Padding="20,14">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="OpenButton" DockPanel.Dock="Right" Content="Открыть PDF" Click="OpenPdf"/>
+                <Button x:Name="BatchButton" DockPanel.Dock="Right" Content="Пакетная обработка" Click="OpenBatch"/>
+                <Button x:Name="UpdateButton" DockPanel.Dock="Right" Content="Обновления" Click="OpenUpdates"/>
+                <StackPanel>
+                    <TextBlock Text="SignPDF ГОСТ" Foreground="White" FontSize="20" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="DocumentName" Text="Документ не открыт" Foreground="#CFDEEC" Margin="0,4,0,0"
+                               TextTrimming="CharacterEllipsis" AutomationProperties.Name="Открытый документ"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Border DockPanel.Dock="Top" Background="White" BorderBrush="#CBD8E4" BorderThickness="0,0,0,1" Padding="16,8">
+            <StackPanel Orientation="Horizontal" x:Name="DocumentTools" IsEnabled="False">
+                <Button x:Name="Previous" Content="‹" FontSize="18" Click="PreviousPage" AutomationProperties.Name="Предыдущая страница"/>
+                <TextBlock x:Name="PageLabel" Text="—" VerticalAlignment="Center" MinWidth="55" TextAlignment="Center" Margin="0,0,8,0"/>
+                <Button x:Name="Next" Content="›" FontSize="18" Click="NextPage" AutomationProperties.Name="Следующая страница"/>
+                <Separator Width="1" Margin="5,2,12,2" Background="#CBD8E4"/>
+                <Button Content="−" Click="ZoomOut" AutomationProperties.Name="Уменьшить"/>
+                <TextBlock x:Name="ZoomLabel" VerticalAlignment="Center" MinWidth="51" TextAlignment="Center" Margin="0,0,8,0"/>
+                <Button Content="+" Click="ZoomIn" AutomationProperties.Name="Увеличить"/>
+                <Button Content="Целая страница" Click="FitPage"/>
+            </StackPanel>
+        </Border>
+        <Border DockPanel.Dock="Top" Background="#EDF3F9" BorderBrush="#CBD8E4" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="CloseTab" DockPanel.Dock="Right" Content="Закрыть" Click="CloseDocument"
+                        Margin="6,3" MinHeight="28" Padding="8,3" IsEnabled="False"/>
+                <ListBox x:Name="OpenDocuments" SelectionChanged="SelectDocument" BorderThickness="0"
+                         Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         AutomationProperties.Name="Открытые документы">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="12,7"/>
+                            <Setter Property="Margin" Value="3"/>
+                            <Setter Property="MaxWidth" Value="225"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Border>        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#CBD8E4" BorderThickness="0,1,0,0" Padding="16,9">
+            <TextBlock x:Name="Status" Text="Откройте локальный PDF для просмотра." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </Border>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="275"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel Background="White" Grid.Column="0">
+                <TextBlock DockPanel.Dock="Top" Text="Страницы" FontWeight="SemiBold" Margin="12,12,8,8"/>
+                <ListBox x:Name="PageList" BorderThickness="0" SelectionChanged="SelectPage"
+                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         AutomationProperties.Name="Миниатюры страниц">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                            <Setter Property="Padding" Value="5"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Width="98">
+                                <Border BorderBrush="#CBD8E4" BorderThickness="1" Background="#F4F7FA">
+                                    <Image Source="{Binding Bitmap}" Height="114" Stretch="Uniform" Loaded="ThumbnailLoaded" DataContextChanged="ThumbnailChanged"/>
+                                </Border>
+                                <TextBlock Text="{Binding Number}" HorizontalAlignment="Center" Margin="0,3"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+            <ScrollViewer Grid.Column="1" x:Name="Viewport" Padding="16" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                          PreviewMouseWheel="ViewportMouseWheel" Background="#E5EDF4">
+                <Grid x:Name="Paper" Visibility="Collapsed" Background="White" HorizontalAlignment="Center" VerticalAlignment="Top">
+                    <Image x:Name="PageImage" Stretch="Fill"/>
+                    <Canvas x:Name="Overlay" ClipToBounds="True">
+                        <Grid x:Name="Marker" Visibility="Collapsed">
+                            <Image x:Name="StampImage" Stretch="Fill" IsHitTestVisible="False"/>
+                            <Thumb x:Name="MoveHandle" DragDelta="MoveMarker" Cursor="SizeAll" AutomationProperties.Name="Переместить макет">
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Background="Transparent" BorderBrush="#2C679F" BorderThickness="1"/>                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                            <Thumb x:Name="ResizeHandle" Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                   Background="#2C679F" Cursor="SizeNWSE" DragDelta="ResizeMarker"
+                                   AutomationProperties.Name="Изменить размер макета">
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Background="{TemplateBinding Background}" BorderBrush="White" BorderThickness="1"/>
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Grid>
+                    </Canvas>
+                </Grid>
+            </ScrollViewer>
+            <Border Grid.Column="2" Background="White" BorderBrush="#CBD8E4" BorderThickness="1,0,0,0" Padding="8">
+                <TabControl x:Name="InspectorTabs">
+                    <TabItem Header="Отметка">
+                        <DockPanel Margin="10">
+                            <Button x:Name="SignButton" DockPanel.Dock="Bottom" Content="Сохранить тестовую копию"
+                                    Click="SaveTestCopy" Margin="0,10,0,0" IsEnabled="False"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel>
+                                    <CheckBox x:Name="ShowMarker" Content="Показать макет" IsEnabled="False"
+                                              Checked="ToggleMarker" Unchecked="ToggleMarker"/>
+                                    <TextBlock TextWrapping="Wrap" Margin="0,8,0,0"
+                                               Text="Перетащите рамку и измените размер за нижний правый угол."/>
+                                    <TextBlock x:Name="MarkerPosition" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="#345D80"/>
+                                    <Button x:Name="SuggestPlacementButton" Content="Найти свободное место" Click="SuggestPlacement"
+                                            Margin="0,6,0,0" IsEnabled="False"/>
+                                    <TextBlock x:Name="PlacementHint" TextWrapping="Wrap" Foreground="#9C2D20" Margin="0,4"/>
+                                    <TextBlock x:Name="StampError" TextWrapping="Wrap" Foreground="#9C2D20" Margin="0,4"/>
+                                    <StackPanel x:Name="StampControls">
+                                        <TextBlock Text="Организация (вручную)"/>
+                                        <TextBox x:Name="Organization" MaxLength="60" Margin="0,4,0,8" TextChanged="StampChanged"
+                                                 AutomationProperties.Name="Организация, введённая вручную"/>
+                                        <Button Content="Выбрать логотип…" Click="ChooseLogo" Margin="0,0,0,4"/>
+                                        <Button x:Name="RemoveLogoButton" Content="Удалить логотип" Click="RemoveLogo" Margin="0,0,0,8"/>
+                                        <TextBlock Text="Шрифт"/>
+                                        <ComboBox x:Name="StampFontFamily" SelectionChanged="StampFontChanged" Margin="0,3,0,7"
+                                                  AutomationProperties.Name="Шрифт отметки"/>
+                                        <TextBlock Text="Размер текста"/>
+                                        <Slider x:Name="FontPoints" Minimum="8" Maximum="22" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                ValueChanged="StampValueChanged" AutomationProperties.Name="Размер текста"/>
+                                        <TextBlock Text="Непрозрачность фона"/>
+                                        <Slider x:Name="FillOpacity" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                                                ValueChanged="StampValueChanged" AutomationProperties.Name="Непрозрачность фона"/>
+                                        <TextBlock Text="Цвета фона, рамки и текста" Margin="0,6,0,3"/>
+                                        <UniformGrid Columns="3">
+                                            <TextBox x:Name="FillColor" MaxLength="7" TextChanged="StampChanged" AutomationProperties.Name="Цвет фона"/>
+                                            <TextBox x:Name="BorderColor" MaxLength="7" TextChanged="StampChanged" AutomationProperties.Name="Цвет рамки"/>
+                                            <TextBox x:Name="InkColor" MaxLength="7" TextChanged="StampChanged" AutomationProperties.Name="Цвет текста"/>
+                                        </UniformGrid>
+                                        <Button Content="Загрузить шаблон…" Click="LoadProfile" Margin="0,8,0,4"/>
+                                        <Button Content="Сохранить шаблон…" Click="SaveProfile" Margin="0,0,0,4"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="TestPades" Content="Тестовый профиль PAdES" Margin="0,10,0,4"/>
+                                    <CheckBox x:Name="TestGost" Content="Тестовый ГОСТ 2012" Margin="0,10,0,4"
+                                              Checked="GostModeChanged" Unchecked="GostModeChanged"/>
+                                    <StackPanel x:Name="TokenSelection" Visibility="Collapsed">
+                                        <Button Content="Найти сертификаты на токене" Click="FindTokens" Margin="0,0,0,4"/>
+                                        <ComboBox x:Name="TokenList" SelectionChanged="SelectToken" DisplayMemberPath="Label"
+                                                  Margin="0,0,0,4" Visibility="Collapsed" AutomationProperties.Name="Сертификаты токена"/>
+                                    </StackPanel>
+                                    <TextBox x:Name="TestThumbprint" Visibility="Collapsed" MaxLength="40" Margin="0,0,0,4"
+                                             TextChanged="GostThumbprintChanged" AutomationProperties.Name="Отпечаток тестового сертификата ГОСТ"/>
+                                    <TextBlock x:Name="TestModeHint" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#4B6075"
+                                               Text="Копия подписывается временным сертификатом RSA."/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </TabItem>
+                    <TabItem x:Name="VerifyTab" Header="Подписи">
+                        <DockPanel Margin="10">
+                            <Button x:Name="VerifyButton" DockPanel.Dock="Top" Content="Проверить подписи" Click="VerifyPdf"
+                                    Margin="0,0,0,10" IsEnabled="False"/>
+                            <Button x:Name="MchdButton" DockPanel.Dock="Bottom" Content="Экспорт комплекта с МЧД…"
+                                    Click="ExportMchd" Margin="0,10,0,0" IsEnabled="False"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="SignatureReport" TextWrapping="Wrap"/>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

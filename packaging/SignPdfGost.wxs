@@ -1,0 +1,13 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+    <Package Name="SignPDF ГОСТ" Manufacturer="SignPDF ГОСТ contributors" Version="$(var.Version)"
+             UpgradeCode="FD21B1CD-9040-48CF-B9F7-C61A78B0C7BD" Scope="perMachine" Language="1049" Codepage="1251">
+        <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия SignPDF ГОСТ." />
+        <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+        <StandardDirectory Id="ProgramFiles64Folder">
+            <Directory Id="INSTALLFOLDER" Name="SignPDF-GOST" />
+        </StandardDirectory>
+        <Feature Id="Complete" Title="SignPDF ГОСТ">
+            <Files Directory="INSTALLFOLDER" Include="$(var.Payload)\**" />
+        </Feature>
+    </Package>
+</Wix>

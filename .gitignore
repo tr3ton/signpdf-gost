@@ -1,0 +1,12 @@
+bin/
+obj/
+out/
+*.pdf
+*.pfx
+*.p12
+*.key
+
+.venv/
+__pycache__/
+*.p7s
+*.sig

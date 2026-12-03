@@ -1,0 +1,142 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+
+internal static class CertificateInspection
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    };
+
+    internal static string InspectCms(byte[] encoded)
+    {
+        var cms = new SignedCms();
+        cms.Decode(encoded);
+        using var rootStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+        rootStore.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+        var roots = rootStore.Certificates;
+        var extra = cms.Certificates;
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            return JsonSerializer.Serialize(cms.SignerInfos.Cast<SignerInfo>().Select(signer =>
+                InspectSigner(signer, extra, roots, now)).ToArray(), JsonOptions);
+        }
+        finally
+        {
+            foreach (var cert in roots)
+                cert.Dispose();
+            foreach (var cert in extra)
+                cert.Dispose();
+        }
+    }
+
+    private static SignerReport InspectSigner(SignerInfo signer, X509Certificate2Collection extra,
+        X509Certificate2Collection roots, DateTimeOffset now)
+    {
+        using var certificate = signer.Certificate;
+        var timestamps = signer.UnsignedAttributes.Cast<CryptographicAttributeObject>()
+            .Where(attribute => attribute.Oid.Value == "1.2.840.113549.1.9.16.2.14")
+            .SelectMany(attribute => attribute.Values.Cast<AsnEncodedData>())
+            .Select(value => InspectTimestamp(value.RawData, signer, extra, roots, now)).ToArray();
+        if (certificate is null)
+            return new SignerReport(null, null, null, null, null, null, null, "unavailable", [], [],
+                timestamps, "certificate_missing");
+        try
+        {
+            DateTimeOffset notBefore = certificate.NotBefore.ToUniversalTime();
+            DateTimeOffset notAfter = certificate.NotAfter.ToUniversalTime();
+            var chain = InspectChain(certificate, extra, roots, now, timestamp: false);
+            return new SignerReport(certificate.Subject, certificate.Issuer, certificate.SerialNumber,
+                notBefore, notAfter, now >= notBefore && now <= notAfter, chain.Trusted, chain.Revocation,
+                chain.Flags, chain.Subjects, timestamps, null);
+        }
+        catch (CryptographicException error)
+        {
+            return new SignerReport(certificate.Subject, certificate.Issuer, certificate.SerialNumber,
+                certificate.NotBefore.ToUniversalTime(), certificate.NotAfter.ToUniversalTime(),
+                null, null, "unavailable", [], [], timestamps, $"0x{error.HResult:X8}");
+        }
+    }
+
+    private static ChainReport InspectChain(X509Certificate2 certificate, X509Certificate2Collection extra,
+        X509Certificate2Collection roots, DateTimeOffset time, bool timestamp)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(roots);
+        chain.ChainPolicy.ExtraStore.AddRange(extra);
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+        chain.ChainPolicy.VerificationTime = time.UtcDateTime;
+        chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.Offline;
+        if (timestamp)
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.8"));
+        bool valid = chain.Build(certificate);
+
+        var statuses = chain.ChainStatus.Select(status => status.Status).ToArray();
+        var combined = statuses.Aggregate(X509ChainStatusFlags.NoError, (left, right) => left | right);
+        const X509ChainStatusFlags revocationFlags = X509ChainStatusFlags.Revoked |
+            X509ChainStatusFlags.OfflineRevocation | X509ChainStatusFlags.RevocationStatusUnknown;
+        bool revoked = (combined & X509ChainStatusFlags.Revoked) != 0;
+        bool chainTrusted = valid || (combined != 0 && (combined & ~revocationFlags) == 0);
+        string revocation = revoked ? "revoked" :
+            valid && chain.ChainElements.Count > 1 ? "good_cached" : "unavailable";
+        return new ChainReport(chainTrusted, revocation, statuses.Select(status => status.ToString()).ToArray(),
+            chain.ChainElements.Cast<X509ChainElement>().Select(element => element.Certificate.Subject).ToArray());
+    }
+
+    private static TimestampReport InspectTimestamp(byte[] bytes, SignerInfo signer, X509Certificate2Collection extra,
+        X509Certificate2Collection roots, DateTimeOffset now)
+    {
+        try
+        {
+            if (!Rfc3161TimestampToken.TryDecode(bytes, out var token, out int consumed) || consumed != bytes.Length)
+                return new TimestampReport(null, null, "malformed", null, "unavailable");
+            DateTimeOffset time = token.TokenInfo.Timestamp;
+            if (time > now)
+                return new TimestampReport(time, null, "future", null, "unavailable");
+            if (!token.VerifySignatureForSignerInfo(signer, out var tsa, extra) || tsa is null)
+                return new TimestampReport(time, null, "unverified", null, "unavailable");
+            using (tsa)
+            {
+                var tokenCertificates = token.AsSignedCms().Certificates;
+                var certificates = new X509Certificate2Collection(tokenCertificates);
+                try
+                {
+                    certificates.AddRange(extra);
+                    var chain = InspectChain(tsa, certificates, roots, time, timestamp: true);
+                    return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation);
+                }
+                finally
+                {
+                    foreach (var certificate in tokenCertificates)
+                        certificate.Dispose();
+                }
+            }
+        }
+        catch (Exception error) when (error is CryptographicException or NotSupportedException)
+        {
+            return new TimestampReport(null, null, "unavailable", null, "unavailable");
+        }
+    }
+
+    private sealed record ChainReport(bool Trusted, string Revocation, string[] Flags, string[] Subjects);
+    private sealed record TimestampReport(DateTimeOffset? Time, string? Authority,
+        string Signature, bool? ChainTrusted, string Revocation);
+    private sealed record SignerReport(
+        string? Subject,
+        string? Issuer,
+        string? SerialNumber,
+        DateTimeOffset? NotBefore,
+        DateTimeOffset? NotAfter,
+        bool? CurrentlyValid,
+        bool? ChainTrusted,
+        string Revocation,
+        string[] ChainFlags,
+        string[] Chain,
+        TimestampReport[] Timestamps,
+        string? Error);
+}

@@ -1,0 +1,58 @@
+"""Exercise permitted and forbidden incremental updates of certified PDFs."""
+
+import argparse
+from datetime import datetime, timezone
+import io
+from pathlib import Path
+import tempfile
+
+from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.sign.fields import MDPPerm
+from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
+from pyhanko_certvalidator.registry import SimpleCertificateStore
+
+from pades_lta_selftest import key, make_certificate, private_data, subject
+from pdf_workbench import sign_pdf
+from stage2_selftest import fixture
+
+
+def check_docmdp(dotnet, assembly):
+    name = subject("Synthetic PDF certification")
+    signing_key = key()
+    cert = make_certificate(name, signing_key, name, signing_key, datetime.now(timezone.utc))
+    signer = SimpleSigner(cert, private_data(signing_key), SimpleCertificateStore())
+    for allowed in (False, True):
+        metadata = PdfSignatureMetadata(field_name="Certification", certify=True,
+                                        docmdp_permissions=MDPPerm.FILL_FORMS if allowed else MDPPerm.NO_CHANGES)
+        certified = PdfSigner(metadata, signer).sign_pdf(
+            IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
+        ).getvalue()
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "second.pdf"
+            try:
+                reports = sign_pdf(certified, output, "Existing", True, dotnet, assembly)
+            except ValueError:
+                if allowed:
+                    raise
+                assert not output.exists()
+            else:
+                assert allowed
+                assert output.read_bytes().startswith(certified)
+                assert [item["coverage"] for item in reports] == ["ENTIRE_REVISION", "ENTIRE_FILE"]
+                assert all(item["docmdp_ok"] and item["cryptographically_valid"] for item in reports)
+            another = Path(work) / "new-field.pdf"
+            try:
+                sign_pdf(certified, another, "NewField", False, dotnet, assembly)
+            except ValueError:
+                assert not another.exists()
+            else:
+                raise AssertionError("A new field bypassed the certification policy.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dotnet", default="dotnet")
+    parser.add_argument("--assembly", required=True, type=Path)
+    args = parser.parse_args()
+    check_docmdp(args.dotnet, args.assembly)
+    print("PASS: DocMDP permits existing-field signing only when authorised by the certification.")
