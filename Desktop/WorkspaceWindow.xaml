@@ -136,6 +136,13 @@
                                     <TextBlock x:Name="PlacementHint" TextWrapping="Wrap" Foreground="#9C2D20" Margin="0,4"/>
                                     <TextBlock x:Name="StampError" TextWrapping="Wrap" Foreground="#9C2D20" Margin="0,4"/>
                                     <StackPanel x:Name="StampControls">
+                                        <TextBlock Text="Профили организаций"/>
+                                        <ComboBox x:Name="OrganizationProfiles" DisplayMemberPath="Organization"
+                                                  AutomationProperties.Name="Профили организаций" Margin="0,4,0,4"/>
+                                        <UniformGrid Columns="2" Margin="0,0,0,8">
+                                            <Button Content="Применить" Click="ApplyOrganizationProfile" Margin="0,0,4,0"/>
+                                            <Button Content="Сохранить" Click="SaveOrganizationProfile"/>
+                                        </UniformGrid>
                                         <TextBlock Text="Организация (вручную)"/>
                                         <TextBox x:Name="Organization" MaxLength="60" Margin="0,4,0,8" TextChanged="StampChanged"
                                                  AutomationProperties.Name="Организация, введённая вручную"/>

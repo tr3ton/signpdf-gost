@@ -28,6 +28,7 @@ public partial class WorkspaceWindow : Window
     private double zoom = 0.65;
     private readonly DispatcherTimer stampTimer = new() { Interval = TimeSpan.FromMilliseconds(225) };
     private StampProfile profile = new();
+    private readonly StampProfileLibrary stampProfiles = StampProfileLibrary.ForCurrentUser();
     private PreviewRequest? pendingPreview;
     private bool stampControlsReady;
     private Size naturalSize;
@@ -45,6 +46,11 @@ public partial class WorkspaceWindow : Window
         stampTimer.Tick += RenderStamp;
         ApplyProfile(profile);
         stampControlsReady = true;
+        try { OrganizationProfiles.ItemsSource = stampProfiles.ReadAll(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            StampError.Text = error.Message;
+        }
         UpdateControls();
         if (File.Exists(PdfToolchain.UpdateConfig))
             Loaded += CheckUpdatesOnStartup;
@@ -626,6 +632,44 @@ public partial class WorkspaceWindow : Window
 
     private void RemoveLogo(object sender, RoutedEventArgs args) => ApplyProfile(profile with { Logo = null });
 
+    private void ApplyOrganizationProfile(object sender, RoutedEventArgs args)
+    {
+        if (OrganizationProfiles.SelectedItem is not StampProfile saved)
+            return;
+        try { ApplyProfile(ValidateProfile(saved)); }
+        catch (InvalidDataException error) { StampError.Text = error.Message; }
+    }
+
+    private void SaveOrganizationProfile(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var saved = ValidateProfile(profile with { Organization = profile.Organization.Trim() });
+            bool overwrite = stampProfiles.Contains(saved.Organization);
+            if (overwrite && MessageBox.Show(this, $"Заменить настройки профиля «{saved.Organization}»?",
+                    "Профили организаций", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            stampProfiles.Save(saved, overwrite);
+            var profiles = stampProfiles.ReadAll();
+            OrganizationProfiles.ItemsSource = profiles;
+            OrganizationProfiles.SelectedItem = profiles.FirstOrDefault(entry => entry.Organization == saved.Organization);
+            StampError.Text = "";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        {
+            StampError.Text = error.Message;
+        }
+    }
+
+    private StampProfile ValidateProfile(StampProfile value)
+    {
+        if (value.Organization is null || value.Background is null || value.Border is null || value.TextColor is null
+            || !StampFontFamily.Items.Contains(value.FontFamily) || value.FontSize is < 8 or > 22 || value.BackgroundOpacity is < 0 or > 100)
+            throw new InvalidDataException("Проверьте параметры шаблона.");
+        return value;
+    }
+
     private void LoadProfile(object sender, RoutedEventArgs args)
     {
         var picker = new OpenFileDialog { Filter = "Шаблон отметки (*.json)|*.json" };
@@ -633,15 +677,7 @@ public partial class WorkspaceWindow : Window
             return;
         try
         {
-            using var file = File.OpenRead(picker.FileName);
-            if (file.Length > 4 * 1024 * 1024)
-                throw new InvalidDataException("Размер шаблона превышает 4 МБ.");
-            var value = JsonSerializer.Deserialize<StampProfile>(file)
-                ?? throw new InvalidDataException("Шаблон пуст.");
-            if (value.Organization is null || value.Background is null || value.Border is null || value.TextColor is null
-                || !StampFontFamily.Items.Contains(value.FontFamily) || value.FontSize is < 8 or > 22 || value.BackgroundOpacity is < 0 or > 100)
-                throw new InvalidDataException("Проверьте параметры шаблона.");
-            ApplyProfile(value);
+            ApplyProfile(ValidateProfile(StampProfileLibrary.Read(picker.FileName)));
         }
         catch (Exception error)
         {
