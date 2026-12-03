@@ -66,7 +66,7 @@ def check_offline():
         assert not (store / "state.json").exists()
         staged = updates.stage_archive(store, archive, payload, "0.1.0", existing)
         assert Path(staged["application"]).is_file() and existing.read_bytes() == b"running version"
-        assert updates.rollback(store)["application"] == str(existing)
+        assert Path(updates.rollback(store)["application"]) == existing.resolve()
         assert updates.rollback(store)["application"] == staged["application"]
         for unsafe in ("signpdf/../escape", "signpdf/aux.txt", "signpdf/C:stream", "signpdf/backend/SIGNPDFGOST.EXE"):
             nasty = root / "unsafe.zip"
