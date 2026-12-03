@@ -7,8 +7,8 @@ internal static unsafe class WindowsCrypto
 {
     private const uint Encoding = 0x00010001;
     internal const string SigningCertificateV2Oid = "1.2.840.113549.1.9.16.2.47";
-    private const string Gost256Digest = "1.2.643.7.1.1.2.2";
-    private const string Gost512Digest = "1.2.643.7.1.1.2.3";
+    internal const string Gost256Digest = "1.2.643.7.1.1.2.2";
+    internal const string Gost512Digest = "1.2.643.7.1.1.2.3";
     private const string Sha256Digest = "2.16.840.1.101.3.4.2.1";
     private const string Gost256Provider = "Crypto-Pro GOST R 34.10-2012 Cryptographic Service Provider";
     private const string Gost512Provider = "Crypto-Pro GOST R 34.10-2012 Strong Cryptographic Service Provider";

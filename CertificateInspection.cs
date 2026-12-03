@@ -98,7 +98,13 @@ internal static class CertificateInspection
             DateTimeOffset time = token.TokenInfo.Timestamp;
             if (time > now)
                 return new TimestampReport(time, null, "future", null, "unavailable");
-            if (!token.VerifySignatureForSignerInfo(signer, out var tsa, extra) || tsa is null)
+            var imprintAlgorithm = token.TokenInfo.HashAlgorithmId;
+            X509Certificate2? tsa;
+            bool verified = imprintAlgorithm.Value is WindowsCrypto.Gost256Digest or WindowsCrypto.Gost512Digest
+                ? token.VerifySignatureForHash(WindowsCrypto.GostHashData(signer.GetSignature(),
+                    imprintAlgorithm.Value), imprintAlgorithm, out tsa, extra)
+                : token.VerifySignatureForSignerInfo(signer, out tsa, extra);
+            if (!verified || tsa is null)
                 return new TimestampReport(time, null, "unverified", null, "unavailable");
             using (tsa)
             {

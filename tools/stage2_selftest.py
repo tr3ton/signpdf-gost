@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-from asn1crypto import cms, keys, x509
+from asn1crypto import cms, keys, tsp, x509
 from cryptography import x509 as crypto_x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -137,7 +137,7 @@ def check_stamp(directory, dotnet, assembly):
         assert embedded.tobytes() == preview.tobytes()
 
 
-def check_certificates(directory, command, signature):
+def check_certificates(directory, command, signature, check_csp):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = datetime.now(timezone.utc)
     subject = crypto_x509.Name([crypto_x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic TSA")])
@@ -179,6 +179,41 @@ def check_certificates(directory, command, signature):
                             capture_output=True, text=True, check=True)
     assert json.loads(result.stdout)[0]["timestamps"][0]["signature"] == "unverified"
 
+    if check_csp:
+        imprint_input = directory / "signature-value.bin"
+        imprint_input.write_bytes(signer["signature"].native)
+        gost_tsa = DummyTimeStamper(tsa_cert, tsa_key, override_md="sha256")
+        for oid in ("1.2.643.7.1.1.2.2", "1.2.643.7.1.1.2.3"):
+            result = subprocess.run([*command, "gost-hash-public", str(imprint_input), oid],
+                                    capture_output=True, text=True, check=True)
+            digest = bytes.fromhex(result.stdout.strip())
+            wrong_digest = bytes([digest[0] ^ 1]) + digest[1:]
+            for imprint, damage_token, expected in (
+                (digest, False, "verified"),
+                (wrong_digest, False, "unverified"),
+                (digest, True, "malformed"),
+            ):
+                request = tsp.TimeStampReq({
+                    "version": "v1",
+                    "message_imprint": {"hash_algorithm": {"algorithm": oid}, "hashed_message": imprint},
+                    "cert_req": True,
+                })
+                token = gost_tsa.request_tsa_response(request)["time_stamp_token"]
+                if damage_token:
+                    token_signer = token["content"]["signer_infos"][0]
+                    encoded_signature = token_signer["signature"].native
+                    token_signer["signature"] = bytes([encoded_signature[0] ^ 1]) + encoded_signature[1:]
+                signer["unsigned_attrs"] = cms.CMSAttributes([
+                    cms.CMSAttribute({"type": "signature_time_stamp_token", "values": [token]})
+                ])
+                stamped.write_bytes(cms_message.dump())
+                result = subprocess.run([*command, "inspect-cms-certificates", str(stamped)],
+                                        capture_output=True, text=True, check=True)
+                timestamp = json.loads(result.stdout)[0]["timestamps"][0]
+                assert timestamp["signature"] == expected, timestamp
+                assert timestamp["chain_trusted"] is (False if expected == "verified" else None), timestamp
+        print("PASS: GOST-256 and GOST-512 timestamp imprints accepted only when bound to the signature.")
+
 
 def check_pades(directory, dotnet, assembly):
     source = fixture(True)
@@ -205,6 +240,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", required=True, type=Path)
+    parser.add_argument("--check-csp", action="store_true", help="Run optional tests on installed CryptoPro CSP.")
     args = parser.parse_args()
     check_rotated_geometry()
     command = [args.dotnet, str(args.assembly)]
@@ -245,7 +281,7 @@ def main():
             invalid = subprocess.run([*command, "verify-detached", str(changed), str(signature)],
                                      capture_output=True)
             assert invalid.returncode == 1
-        check_certificates(directory, command, signature)
+        check_certificates(directory, command, signature, args.check_csp)
     print("PASS: both xref types, existing field, two revisions, tampering, unsupported PDFs, SIG/P7S.")
 
 
