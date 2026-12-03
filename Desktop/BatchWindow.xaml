@@ -22,7 +22,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"/>
             <WrapPanel>
-                <Button x:Name="ShowPreviewButton" Content="Предпросмотр выбранного" Click="PreviewSelected"
+                <Button x:Name="ShowPreviewButton" Content="Разместить отметку" Click="PreviewSelected"
                         Margin="0,0,8,0" Padding="10,6" IsEnabled="False"/>
                 <Button x:Name="PlanButton" Content="Подготовить список" Click="PrepareQueue"
                         Margin="0,0,8,0" Padding="10,6" IsEnabled="False"/>

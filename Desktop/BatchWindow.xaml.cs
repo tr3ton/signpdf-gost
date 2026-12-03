@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Windows.Data.Pdf;
@@ -149,31 +151,93 @@ public partial class BatchWindow : Window
             if (page > pdf.PageCount)
                 throw new InvalidDataException("В документе нет такой страницы.");
             var rendered = await WorkspaceWindow.RenderPageAsync(pdf, (uint)page - 1);
-            byte[] png = await toolchain.PreviewAsync(item.Input, item.SourceHash, (uint)page, DefaultPlacement, profile, null);
-            using var pngStream = new MemoryStream(png, writable: false);
-            var decoder = new PngBitmapDecoder(pngStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-
             double scale = Math.Min(740 / rendered.Size.Width, 690 / rendered.Size.Height);
             double width = rendered.Size.Width * scale, height = rendered.Size.Height * scale;
             var canvas = new Canvas { Width = width, Height = height, Background = Brushes.White };
             var sheet = new Image { Width = width, Height = height, Source = rendered.Bitmap, Stretch = Stretch.Fill };
-            var mark = new Image
+            var mark = new Image { Stretch = Stretch.Fill };
+            var move = new Thumb { Opacity = 0, Cursor = Cursors.SizeAll, ToolTip = "Перетащить отметку" };
+            var resize = new Thumb
             {
-                Width = width * DefaultPlacement.Width,
-                Height = height * DefaultPlacement.Height,
-                Source = decoder.Frames[0],
-                Stretch = Stretch.Fill
+                Width = 15, Height = 15, Cursor = Cursors.SizeNWSE,
+                Background = Brushes.SteelBlue, ToolTip = "Изменить размер отметки"
             };
             canvas.Children.Add(sheet);
             canvas.Children.Add(mark);
-            Canvas.SetLeft(mark, width * DefaultPlacement.X);
-            Canvas.SetTop(mark, height * DefaultPlacement.Y);
-            new Window
+            canvas.Children.Add(move);
+            canvas.Children.Add(resize);
+            var placement = item.GetPlacement(page);
+            var save = new Button { Content = "Применить", IsDefault = true, MinWidth = 94, Margin = new Thickness(4) };
+            var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 76, Margin = new Thickness(4) };
+            var message = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var footer = new DockPanel();
+            DockPanel.SetDock(cancel, Dock.Right);
+            DockPanel.SetDock(save, Dock.Right);
+            footer.Children.Add(cancel);
+            footer.Children.Add(save);
+            footer.Children.Add(message);
+            var layout = new DockPanel();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            layout.Children.Add(footer);
+            layout.Children.Add(new ScrollViewer { Content = canvas });
+            var editor = new Window
             {
                 Owner = this, Title = $"{Path.GetFileName(item.Input)} · страница {page}",
-                Background = Brushes.White, Content = canvas, SizeToContent = SizeToContent.WidthAndHeight,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner
-            }.ShowDialog();
+                Background = Brushes.White, Content = layout, SizeToContent = SizeToContent.WidthAndHeight,
+                MaxWidth = SystemParameters.WorkArea.Width, MaxHeight = SystemParameters.WorkArea.Height,
+                ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            void DrawPlacement()
+            {
+                mark.Width = move.Width = width * placement.Width;
+                mark.Height = move.Height = height * placement.Height;
+                Canvas.SetLeft(mark, width * placement.X);
+                Canvas.SetTop(mark, height * placement.Y);
+                Canvas.SetLeft(move, width * placement.X);
+                Canvas.SetTop(move, height * placement.Y);
+                Canvas.SetLeft(resize, width * placement.Right - resize.Width);
+                Canvas.SetTop(resize, height * placement.Bottom - resize.Height);
+            }
+            async Task RefreshMarkAsync()
+            {
+                save.IsEnabled = move.IsEnabled = resize.IsEnabled = false;
+                try
+                {
+                    byte[] png = await toolchain.PreviewAsync(item.Input, item.SourceHash, (uint)page, placement, profile, null);
+                    using var stream = new MemoryStream(png, writable: false);
+                    var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    mark.Source = decoder.Frames[0];
+                    message.Text = "Перетащите отметку или её нижний правый угол.";
+                    save.IsEnabled = true;
+                }
+                catch (Exception error)
+                {
+                    message.Text = $"Предпросмотр недоступен. {error.Message}";
+                }
+                finally
+                {
+                    move.IsEnabled = resize.IsEnabled = true;
+                }
+            }
+            move.DragDelta += (_, drag) =>
+            {
+                placement.X = Math.Clamp(placement.X + drag.HorizontalChange / width, 0, 1 - placement.Width);
+                placement.Y = Math.Clamp(placement.Y + drag.VerticalChange / height, 0, 1 - placement.Height);
+                DrawPlacement();
+            };
+            resize.DragDelta += (_, drag) =>
+            {
+                placement.Width = Math.Clamp(placement.Width + drag.HorizontalChange / width, 0.16, Math.Max(0.16, 1 - placement.X));
+                placement.Height = Math.Clamp(placement.Height + drag.VerticalChange / height, 0.06, Math.Max(0.06, 1 - placement.Y));
+                DrawPlacement();
+            };
+            move.DragCompleted += async (_, _) => await RefreshMarkAsync();
+            resize.DragCompleted += async (_, _) => await RefreshMarkAsync();
+            save.Click += (_, _) => editor.DialogResult = true;
+            DrawPlacement();
+            await RefreshMarkAsync();
+            if (editor.ShowDialog() == true)
+                item.SetPlacement(page, placement);
         }
         catch (Exception error)
         {
@@ -209,7 +273,12 @@ public partial class BatchWindow : Window
                 StatusText.Text = $"Укажите номер страницы для {Path.GetFileName(item.Input)}.";
                 return null;
             }
-            rows[index]!["settings"] = new JsonObject { ["page"] = page };
+            Rect placement = item.GetPlacement(page);
+            rows[index]!["settings"] = new JsonObject
+            {
+                ["page"] = page,
+                ["viewport_box"] = new JsonArray(placement.X, placement.Y, placement.Width, placement.Height)
+            };
         }
         busy = signing = true;
         cancellationRequested = false;
@@ -298,19 +367,29 @@ public partial class BatchWindow : Window
         var pdf = await PdfDocument.LoadFromFileAsync(await StorageFile.GetFileFromPathAsync(items[0].Input));
         uint page = Math.Min(2u, pdf.PageCount);
         items[0].Page = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        byte[] preview = await toolchain.PreviewAsync(items[0].Input, items[0].SourceHash, page, DefaultPlacement, profile, null);
+        var placement = new Rect(0.25, 0.33, 0.42, 0.18);
+        items[0].SetPlacement((int)page, placement);
+        byte[] preview = await toolchain.PreviewAsync(items[0].Input, items[0].SourceHash, page, placement, profile, null);
         if (!preview.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71 }))
             throw new InvalidOperationException("The selected batch page preview is not a PNG image.");
         string? reportPath = await RunReviewedAsync();
         if (reportPath is null || items[0].DisplayStatus != "Подписан" || !File.Exists(reportPath))
             throw new InvalidOperationException(StatusText.Text);
+        var settings = JsonNode.Parse(await File.ReadAllTextAsync(ReviewedPath))!["documents"]![0]!["settings"]!;
+        var coordinates = settings["viewport_box"]!.AsArray().Select(value => value!.GetValue<double>());
+        if (settings["page"]!.GetValue<uint>() != page ||
+            !coordinates.SequenceEqual(new[] { placement.X, placement.Y, placement.Width, placement.Height }))
+            throw new InvalidOperationException("The selected page and placement were not sent to batch signing.");
     }
 
     private sealed class BatchItem(JsonObject row)
     {
+        private readonly Dictionary<int, Rect> placements = [];
         public string Input { get; } = row["input"]!.GetValue<string>();
         public string Output { get; } = row["output"]!.GetValue<string>();
         public string Page { get; set; } = "1";
+        internal Rect GetPlacement(int page) => placements.GetValueOrDefault(page, DefaultPlacement);
+        internal void SetPlacement(int page, Rect placement) => placements[page] = placement;
         internal string SourceHash { get; } = row["sha256"]?.GetValue<string>() ?? "";
         public bool Eligible { get; private set; } = row["selected"]!.GetValue<bool>();
         public bool Selected { get; set; } = row["selected"]!.GetValue<bool>();
