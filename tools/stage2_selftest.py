@@ -236,6 +236,47 @@ def check_pades(directory, dotnet, assembly):
     assert check["pades_baseline_markers"]["cms_certificate_binding"]
 
 
+def check_public_gost512(directory, command):
+    # RFC 9215 Appendix D.3.2. The public certificate signs its own TBSCertificate.
+    # Wrap those original bytes and signature as a detached CMS without signing new data.
+    certificate = x509.Certificate.load(base64.b64decode("""
+        MIIBqjCCARagAwIBAgIBCzAKBggqhQMHAQEDAzASMRAwDgYDVQQDEwdFeGFtcGxl
+        MCAXDTAxMDEwMTAwMDAwMFoYDzIwNTAxMjMxMDAwMDAwWjASMRAwDgYDVQQDEwdF
+        eGFtcGxlMIGgMBcGCCqFAwcBAQECMAsGCSqFAwcBAgECAAOBhAAEgYDh7zDVLGEz
+        3dmdHVxBRVz3302LTJJbvGmvFDPRVlhRWt0hRoUMMlxbgcEzvmVaqMTUQOe5io1Z
+        SHsMdpa8xV0R7L53NqnsNX/y/TmTH04RTLjNo1knCsfw5/9D2UGUGeph/Sq3f12f
+        Y1I9O1CgT2PioM9Rt8E63CFWDwvUDMnHN6MTMBEwDwYDVR0TAQH/BAUwAwEB/zAK
+        BggqhQMHAQEDAwOBgQBBVwPYkvGl8/aMQ1MYmn7iB7gLVjHvnUlSmk1rVCws+hWq
+        LqzxH0cP3n2VSFaQPDX9j5Ve8wDZXHdTSnJKDu5wL4b6YKCBCRoj3XleHjxonuUS
+        o8gu4NzCZDx47qj8rNNUklWEhrIPHJ7Bl8kGmYUCYMk7y82cXDMX4ZNE4XOuNg==
+    """))
+    digest_algorithm = {"algorithm": "1.2.643.7.1.1.2.3"}
+    signer = {
+        "version": "v1",
+        "sid": {"issuer_and_serial_number": {
+            "issuer": certificate.issuer, "serial_number": certificate.serial_number,
+        }},
+        "digest_algorithm": digest_algorithm,
+        "signature_algorithm": certificate["signature_algorithm"],
+        "signature": certificate["signature_value"].native,
+    }
+    detached = cms.ContentInfo({"content_type": "signed_data", "content": {
+        "version": "v1", "digest_algorithms": [digest_algorithm],
+        "encap_content_info": {"content_type": "data"},
+        "certificates": [certificate], "signer_infos": [signer],
+    }})
+    data = directory / "rfc9215-tbs.der"
+    signature = directory / "rfc9215-gost512.p7s"
+    original = certificate["tbs_certificate"].dump()
+    data.write_bytes(original)
+    signature.write_bytes(detached.dump())
+    subprocess.run([*command, "verify-detached", str(data), str(signature)], check=True)
+    data.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    invalid = subprocess.run([*command, "verify-detached", str(data), str(signature)], capture_output=True)
+    assert invalid.returncode == 1, invalid
+    print("PASS: verified the public RFC 9215 GOST-512 signature and rejected altered bytes.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dotnet", default="dotnet")
@@ -282,6 +323,8 @@ def main():
                                      capture_output=True)
             assert invalid.returncode == 1
         check_certificates(directory, command, signature, args.check_csp)
+        if args.check_csp:
+            check_public_gost512(directory, command)
     print("PASS: both xref types, existing field, two revisions, tampering, unsupported PDFs, SIG/P7S.")
 
 
