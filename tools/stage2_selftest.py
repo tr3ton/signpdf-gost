@@ -212,6 +212,13 @@ def check_certificates(directory, command, signature, check_csp):
                 timestamp = json.loads(result.stdout)[0]["timestamps"][0]
                 assert timestamp["signature"] == expected, timestamp
                 assert timestamp["chain_trusted"] is (False if expected == "verified" else None), timestamp
+                timestamp_file = directory / "document-timestamp.tsr"
+                timestamp_file.write_bytes(token.dump())
+                document_result = subprocess.run(
+                    [*command, "inspect-document-timestamp", str(imprint_input), str(timestamp_file)],
+                    capture_output=True, text=True, check=True,
+                )
+                assert json.loads(document_result.stdout)["signature"] == expected, document_result.stdout
         print("PASS: GOST-256 and GOST-512 timestamp imprints accepted only when bound to the signature.")
 
 

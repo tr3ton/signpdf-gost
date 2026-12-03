@@ -37,7 +37,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/update_selftest.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/pades_lta_selftest.py
+          python tools/pades_lta_selftest.py --assembly bin/Release/net10.0/SignPdfGost.dll
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/docmdp_selftest.py --assembly bin/Release/net10.0/SignPdfGost.dll
           exit $LASTEXITCODE

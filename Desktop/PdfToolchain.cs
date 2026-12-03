@@ -190,8 +190,9 @@ internal sealed record SignatureInfo(
     [property: JsonPropertyName("coverage")] string Coverage,
     [property: JsonPropertyName("intact")] bool? Intact,
     [property: JsonPropertyName("cryptographically_valid")] bool? Valid,
-        [property: JsonPropertyName("docmdp_ok")] bool? PermittedChanges,
-    [property: JsonPropertyName("certificates")] SignerCertificate[]? Certificates);
+    [property: JsonPropertyName("docmdp_ok")] bool? PermittedChanges,
+    [property: JsonPropertyName("certificates")] SignerCertificate[]? Certificates,
+    [property: JsonPropertyName("document_timestamp")] TimestampInfo? DocumentTimestamp);
 
 internal sealed record SignerCertificate(
     [property: JsonPropertyName("subject")] string? Subject,

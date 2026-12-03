@@ -24,7 +24,8 @@ def export_bundle(pdf, xml, signature, schema, output, dotnet, assembly, *, fiel
         raise ValueError("PDF changed after it was opened. Open it again.")
     reader = PdfFileReader(io.BytesIO(payloads["document.pdf"]), strict=True)
     results = inspect_signatures(reader, dotnet, assembly)
-    matching = [item for item in results if field is None or item["field"] == field]
+    matching = [item for item in results
+                if "document_timestamp" not in item and (field is None or item["field"] == field)]
     if len(matching) != 1:
         raise ValueError("Select exactly one PDF signature field with --field.")
     selected = matching[0]

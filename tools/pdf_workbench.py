@@ -45,6 +45,9 @@ def backend_command(dotnet, assembly):
 def inspect_signatures(reader, dotnet=None, assembly=None, *, certificates=False):
     reports = []
     for signature in reader.embedded_signatures:
+        if signature.sig_object.get("/Type") == "/DocTimeStamp":
+            reports.append(inspect_document_timestamp(signature, dotnet, assembly))
+            continue
         if signature.sig_object.get("/SubFilter") not in ("/adbe.pkcs7.detached", "/ETSI.CAdES.detached"):
             raise ValueError(f"{signature.field_name}: unsupported PDF signature format.")
         encap = signature.signed_data["encap_content_info"]
@@ -150,9 +153,7 @@ def inspect_pdf_certificates(signature, dotnet, assembly):
                                 capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
     return json.loads(result.stdout) if result.returncode == 0 else None
 
-def windows_verify_pdf(signature, dotnet, assembly):
-    if assembly is None:
-        return None, None, "Windows CMS verification requires --assembly."
+def run_pdf_verification(signature, dotnet, assembly, operation):
     start1, length1, start2, length2 = map(int, signature.byte_range)
     reader = signature.reader.stream
     with tempfile.TemporaryDirectory(prefix="signpdf-verify-") as directory:
@@ -168,8 +169,35 @@ def windows_verify_pdf(signature, dotnet, assembly):
                     buffer.write(chunk)
                     length -= len(chunk)
         cms.write_bytes(cms_payload(signature))
-        result = subprocess.run([*backend_command(dotnet, assembly), "verify-detached", str(data), str(cms)],
-                                capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+        return subprocess.run([*backend_command(dotnet, assembly), operation, str(data), str(cms)],
+                              capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+
+
+def inspect_document_timestamp(signature, dotnet, assembly):
+    if signature.sig_object.get("/SubFilter") != "/ETSI.RFC3161":
+        raise ValueError(f"{signature.field_name}: unsupported document timestamp format.")
+    if signature.reader.xrefs.hybrid_xrefs_present:
+        raise ValueError("Hybrid-reference PDF timestamps are unsupported.")
+    coverage = signature.evaluate_signature_coverage()
+    complete = coverage in (SignatureCoverageLevel.ENTIRE_FILE, SignatureCoverageLevel.ENTIRE_REVISION)
+    timestamp = {"signature": "unavailable"}
+    if assembly is not None and complete:
+        response = run_pdf_verification(signature, dotnet, assembly, "inspect-document-timestamp")
+        if response.returncode == 0:
+            timestamp = json.loads(response.stdout)
+    return {
+        "field": signature.field_name,
+        "subfilter": "/ETSI.RFC3161",
+        "revision": signature.signed_revision + 1,
+        "coverage": coverage.name,
+        "document_timestamp": timestamp,
+    }
+
+
+def windows_verify_pdf(signature, dotnet, assembly):
+    if assembly is None:
+        return None, None, "Windows CMS verification requires --assembly."
+    result = run_pdf_verification(signature, dotnet, assembly, "verify-detached")
     if result.returncode == 0:
         return True, True, None
     reason = result.stderr.strip()
@@ -510,6 +538,8 @@ def sign_pdf(source, output, field, existing, dotnet, assembly, *,
     reader = PdfFileReader(io.BytesIO(source), strict=True)
     if reader.xrefs.hybrid_xrefs_present:
         raise ValueError("Signing hybrid-reference PDFs is unsupported.")
+    if any(item.sig_object.get("/Type") == "/DocTimeStamp" for item in reader.embedded_signatures):
+        raise ValueError("Adding a signature after a document timestamp is unsupported.")
     initial = inspect_signatures(reader, dotnet, assembly)
     for report in initial:
         if (not report["intact"] or not report["cryptographically_valid"]

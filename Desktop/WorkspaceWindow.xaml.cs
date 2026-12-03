@@ -443,6 +443,22 @@ public partial class WorkspaceWindow : Window
             "ENTIRE_REVISION" => "подписанная ревизия",
             _ => "не установлено"
         };
+        if (signature.DocumentTimestamp is { } timestamp)
+        {
+            string verification = timestamp.Signature switch
+            {
+                "verified" => "Подпись метки и привязка к данным подтверждены.",
+                "unverified" or "malformed" => "Криптографическая проверка метки не пройдена.",
+                "future" => "В метке указано будущее время.",
+                _ => "Криптографическая проверка метки недоступна."
+            };
+            string trust = timestamp.ChainTrusted is true && timestamp.Revocation == "good_cached"
+                ? "Доверие к метке подтверждено по локальным данным."
+                : "Доверие к метке не подтверждено по локальным данным.";
+            string time = timestamp.Time is { } value ? $"\nВремя в метке: {value.ToLocalTime():g}." : "";
+            return $"{signature.Field}\nМетка времени документа. Ревизия {signature.Revision}, покрытие: {coverage}." +
+                   $"{time}\n{verification}\n{trust}";
+        }
         string changes = signature.PermittedChanges switch
         {
             true => "Анализ изменений пройден.",

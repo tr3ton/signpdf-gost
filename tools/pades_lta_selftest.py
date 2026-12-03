@@ -1,8 +1,10 @@
 """Exercise local PAdES LTA evidence with synthetic trust and a synthetic TSA."""
 
+import argparse
 from datetime import datetime, timedelta, timezone
 import io
 import logging
+from pathlib import Path
 
 from asn1crypto import crl, keys, x509
 from cryptography import x509 as crypto
@@ -10,6 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.fields import SigSeedSubFilter
 from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
 from pyhanko.sign.timestamps import DummyTimeStamper
@@ -17,6 +20,7 @@ from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
 from pades_lta import inspect_lta
+from pdf_workbench import inspect_signatures
 from stage2_selftest import fixture
 
 
@@ -50,7 +54,7 @@ def private_data(owner):
     ))
 
 
-def check_lta():
+def check_lta(dotnet="dotnet", assembly=None):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
     ca_key, signer_key, tsa_key = key(), key(), key()
@@ -82,8 +86,24 @@ def check_lta():
     finally:
         logging.disable(logging.NOTSET)
     assert untrusted["result"] != "OK", untrusted
+    regular, document_timestamp = inspect_signatures(PdfFileReader(io.BytesIO(result)),
+                                                     dotnet, assembly)
+    assert regular["cryptographically_valid"] and regular["coverage"] == "ENTIRE_REVISION"
+    assert document_timestamp["coverage"] == "ENTIRE_REVISION", document_timestamp
+    if assembly is not None:
+        timestamp = document_timestamp["document_timestamp"]
+        assert timestamp["signature"] == "verified" and timestamp["chain_trusted"] is False, timestamp
+        changed = bytearray(result)
+        changed[7] = ord("6") if changed[7] != ord("6") else ord("7")
+        _, modified_timestamp = inspect_signatures(PdfFileReader(io.BytesIO(changed)),
+                                                   dotnet, assembly)
+        assert modified_timestamp["document_timestamp"]["signature"] == "unverified", modified_timestamp
 
 
 if __name__ == "__main__":
-    check_lta()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dotnet", default="dotnet")
+    parser.add_argument("--assembly", type=Path)
+    args = parser.parse_args()
+    check_lta(args.dotnet, args.assembly)
     print("PASS: synthetic PAdES LTA, embedded CRL, document timestamp and explicit trust roots.")

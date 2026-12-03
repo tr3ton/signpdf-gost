@@ -99,6 +99,10 @@ try
         case ["inspect-cms-certificates", var cmsPath]:
             Console.WriteLine(CertificateInspection.InspectCms(File.ReadAllBytes(cmsPath)));
             break;
+        case ["inspect-document-timestamp", var stampedData, var tokenPath]:
+            Console.WriteLine(CertificateInspection.InspectDocumentTimestamp(
+                File.ReadAllBytes(stampedData), File.ReadAllBytes(tokenPath)));
+            break;
         case ["verify-detached", var input, var signature]:
             WindowsCrypto.Verify(File.ReadAllBytes(input), File.ReadAllBytes(signature));
             Console.WriteLine("Windows verified detached CMS integrity.");

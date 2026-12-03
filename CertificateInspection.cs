@@ -40,7 +40,7 @@ internal static class CertificateInspection
         var timestamps = signer.UnsignedAttributes.Cast<CryptographicAttributeObject>()
             .Where(attribute => attribute.Oid.Value == "1.2.840.113549.1.9.16.2.14")
             .SelectMany(attribute => attribute.Values.Cast<AsnEncodedData>())
-            .Select(value => InspectTimestamp(value.RawData, signer, extra, roots, now)).ToArray();
+            .Select(value => InspectTimestamp(value.RawData, signer.GetSignature(), extra, roots, now)).ToArray();
         if (certificate is null)
             return new SignerReport(null, null, null, null, null, null, null, "unavailable", [], [],
                 timestamps, "certificate_missing");
@@ -88,7 +88,24 @@ internal static class CertificateInspection
             chain.ChainElements.Cast<X509ChainElement>().Select(element => element.Certificate.Subject).ToArray());
     }
 
-    private static TimestampReport InspectTimestamp(byte[] bytes, SignerInfo signer, X509Certificate2Collection extra,
+    internal static string InspectDocumentTimestamp(byte[] data, byte[] encoded)
+    {
+        using var rootStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+        rootStore.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+        var roots = rootStore.Certificates;
+        try
+        {
+            return JsonSerializer.Serialize(InspectTimestamp(encoded, data, [], roots, DateTimeOffset.UtcNow),
+                JsonOptions);
+        }
+        finally
+        {
+            foreach (var cert in roots)
+                cert.Dispose();
+        }
+    }
+
+    private static TimestampReport InspectTimestamp(byte[] bytes, byte[] stampedData, X509Certificate2Collection extra,
         X509Certificate2Collection roots, DateTimeOffset now)
     {
         try
@@ -101,9 +118,9 @@ internal static class CertificateInspection
             var imprintAlgorithm = token.TokenInfo.HashAlgorithmId;
             X509Certificate2? tsa;
             bool verified = imprintAlgorithm.Value is WindowsCrypto.Gost256Digest or WindowsCrypto.Gost512Digest
-                ? token.VerifySignatureForHash(WindowsCrypto.GostHashData(signer.GetSignature(),
+                ? token.VerifySignatureForHash(WindowsCrypto.GostHashData(stampedData,
                     imprintAlgorithm.Value), imprintAlgorithm, out tsa, extra)
-                : token.VerifySignatureForSignerInfo(signer, out tsa, extra);
+                : token.VerifySignatureForData(stampedData, out tsa, extra);
             if (!verified || tsa is null)
                 return new TimestampReport(time, null, "unverified", null, "unavailable");
             using (tsa)
