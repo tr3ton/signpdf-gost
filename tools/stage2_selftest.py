@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 from asn1crypto import cms, keys, x509
 from cryptography import x509 as crypto_x509
@@ -53,6 +54,37 @@ def expect_rejection(directory, data, dotnet, assembly):
         assert not output.exists()
         return
     raise AssertionError("Ineligible PDF was signed")
+
+
+def check_hybrid_rejection(directory, dotnet, assembly):
+    source = fixture(False)
+    marker = source.rindex(b"startxref\n")
+    offset = int(source[marker:].splitlines()[1])
+    objects = source[:offset]
+    table, trailer = source[offset:marker].split(b"trailer\n")
+    size = int(trailer.split(b"/Size ")[1].splitlines()[0])
+    stream_entry = b"\x01" + offset.to_bytes(4, "big") + b"\x00"
+    xref_stream = (
+        f"{size} 0 obj\n<< /Type /XRef /Size {size + 1} /W [1 4 1] "
+        f"/Index [{size} 1] /Length {len(stream_entry)} >>\nstream\n".encode("ascii")
+        + stream_entry + b"\nendstream\nendobj\n"
+    )
+    table += f"{size} 1\n{offset:010d} 00000 n \n".encode("ascii")
+    trailer = trailer.replace(f"/Size {size}\n".encode("ascii"),
+                              f"/Size {size + 1}\n/XRefStm {offset}\n".encode("ascii"))
+    hybrid = objects + xref_stream + table + b"trailer\n" + trailer
+    hybrid += f"startxref\n{offset + len(xref_stream)}\n%%EOF\n".encode("ascii")
+    assert PdfFileReader(io.BytesIO(hybrid), strict=True).xrefs.hybrid_xrefs_present
+    output = directory / "hybrid.pdf"
+    with patch("pdf_workbench.describe_test_certificate") as describe_certificate:
+        try:
+            sign_pdf(hybrid, output, "Test", False, dotnet, assembly, gost_thumbprint="0" * 40)
+        except ValueError as error:
+            assert "hybrid-reference" in str(error), error
+        else:
+            raise AssertionError("Hybrid-reference PDF was accepted.")
+        describe_certificate.assert_not_called()
+    assert not output.exists()
 
 
 def check_rotated_geometry():
@@ -200,6 +232,7 @@ def main():
         expect_rejection(directory, b"broken document", args.dotnet, args.assembly)
         expect_rejection(directory, fixture(True, encrypted=True), args.dotnet, args.assembly)
         expect_rejection(directory, fixture(True, permissions=True), args.dotnet, args.assembly)
+        check_hybrid_rejection(directory, args.dotnet, args.assembly)
 
         data = directory / "fixture.bin"
         data.write_bytes(b"synthetic document")

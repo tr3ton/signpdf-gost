@@ -507,7 +507,10 @@ def sign_pdf(source, output, field, existing, dotnet, assembly, *,
         raise ValueError("Expected the thumbprint of an authorised test certificate.")
     if output.exists():
         raise FileExistsError(output)
-    initial = inspect_signatures(PdfFileReader(io.BytesIO(source), strict=True), dotnet, assembly)
+    reader = PdfFileReader(io.BytesIO(source), strict=True)
+    if reader.xrefs.hybrid_xrefs_present:
+        raise ValueError("Signing hybrid-reference PDFs is unsupported.")
+    initial = inspect_signatures(reader, dotnet, assembly)
     for report in initial:
         if (not report["intact"] or not report["cryptographically_valid"]
                 or (report["pades_baseline_markers"] is not None
