@@ -7,7 +7,8 @@ from pathlib import Path
 import tempfile
 
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
-from pyhanko.sign.fields import FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.fields import FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec, append_signature_field
 from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
@@ -85,6 +86,33 @@ def check_fieldmdp(dotnet, assembly):
                         raise AssertionError("A locked field was signed.")
 
 
+def check_own_field_lock(dotnet, assembly):
+    writer = IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
+    lock = FieldMDPSpec(FieldMDPAction.INCLUDE, ["Existing"])
+    append_signature_field(writer, SigFieldSpec("Locking", field_mdp_spec=lock))
+    append_signature_field(writer, SigFieldSpec("Unlocked"))
+    stream = io.BytesIO()
+    writer.write(stream)
+    with tempfile.TemporaryDirectory() as work:
+        first = Path(work) / "first.pdf"
+        sign_pdf(stream.getvalue(), first, "Locking", True, dotnet, assembly)
+        source = first.read_bytes()
+        signed, = PdfFileReader(io.BytesIO(source)).embedded_signatures
+        assert signed.fieldmdp.is_locked("Existing")
+        denied = Path(work) / "denied.pdf"
+        try:
+            sign_pdf(source, denied, "Existing", True, dotnet, assembly)
+        except ValueError as error:
+            assert "unlocked field" in str(error), error
+            assert not denied.exists()
+        else:
+            raise AssertionError("The newly signed lock was ignored.")
+        second = Path(work) / "second.pdf"
+        reports = sign_pdf(source, second, "Unlocked", True, dotnet, assembly)
+        assert second.read_bytes().startswith(source)
+        assert all(report["cryptographically_valid"] and report["docmdp_ok"] for report in reports)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dotnet", default="dotnet")
@@ -92,4 +120,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     check_docmdp(args.dotnet, args.assembly)
     check_fieldmdp(args.dotnet, args.assembly)
+    check_own_field_lock(args.dotnet, args.assembly)
     print("PASS: DocMDP and FieldMDP permit signing only in authorised existing fields.")

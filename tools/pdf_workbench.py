@@ -23,7 +23,7 @@ from pyhanko.pdf_utils.layout import AxisAlignment, Margins, SimpleBoxLayoutRule
 from pyhanko.sign.diff_analysis import DEFAULT_DIFF_POLICY
 from pyhanko.sign.fields import FieldMDPSpec, MDPPerm, SigFieldSpec, SigSeedSubFilter, enumerate_sig_fields
 from pyhanko.sign.general import extract_certificate_info
-from pyhanko.sign.signers.cms_embedder import PdfCMSEmbedder, SigAppearanceSetup, SigIOSetup, SigObjSetup
+from pyhanko.sign.signers.cms_embedder import PdfCMSEmbedder, SigAppearanceSetup, SigIOSetup, SigMDPSetup, SigObjSetup
 from pyhanko.sign.signers.pdf_byterange import SignatureObject
 from pyhanko.sign.validation.generic_cms import validate_sig_integrity
 from pyhanko.sign.validation.status import ModificationInfo, ModificationLevel, SignatureCoverageLevel
@@ -206,6 +206,14 @@ def windows_verify_pdf(signature, dotnet, assembly):
     return None, None, reason or "Windows verification did not complete."
 
 
+def check_fieldmdp_list(policy):
+    if policy.fields is not None and (
+        not isinstance(policy.fields, generic.ArrayObject)
+        or not all(isinstance(name, generic.TextStringObject) and name for name in policy.fields)
+    ):
+        raise ValueError("Invalid FieldMDP field list.")
+
+
 def check_document_permissions(reader, field, existing):
     permission_reference = None
     if "/Perms" in reader.root:
@@ -230,11 +238,7 @@ def check_document_permissions(reader, field, existing):
         lock = previous.sig_field["/Lock"] if "/Lock" in previous.sig_field else None
         if "/FieldMDP" in transforms:
             policy = previous.fieldmdp
-            if policy.fields is not None and (
-                not isinstance(policy.fields, generic.ArrayObject)
-                or not all(isinstance(name, generic.TextStringObject) and name for name in policy.fields)
-            ):
-                raise ValueError("Invalid FieldMDP field list.")
+            check_fieldmdp_list(policy)
             if lock is not None:
                 if "/P" in lock or FieldMDPSpec.from_pdf_object(lock) != policy:
                     raise ValueError("The signature field lock differs from the signed policy.")
@@ -271,20 +275,29 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
     )
     field_ref = next(embedder)
     selected = field_ref.get_object()
+    mdp_setup = None
+    if "/Lock" in selected:
+        lock = selected["/Lock"]
+        if (not isinstance(lock, generic.DictionaryObject) or set(lock) - {"/Type", "/Action", "/Fields"}
+                or lock.get("/Type", "/SigFieldLock") != "/SigFieldLock"):
+            raise ValueError("Unsupported signature field lock.")
+        policy = FieldMDPSpec.from_pdf_object(lock)
+        check_fieldmdp_list(policy)
+        mdp_setup = SigMDPSetup(md_algorithm="sha256", field_lock=policy)
     # Check inherited constraints, too. A malformed parent chain must fail closed.
     seen = set()
     while selected is not None:
         if id(selected) in seen:
             raise ValueError("Cycle in signature field parents.")
         seen.add(id(selected))
-        if "/SV" in selected or "/Lock" in selected:
-            raise ValueError("Signature seed constraints or field locks require separate policy checks.")
+        if "/SV" in selected or (len(seen) > 1 and "/Lock" in selected):
+            raise ValueError("Signature seed constraints or inherited field locks require separate policy checks.")
         selected = selected["/Parent"] if "/Parent" in selected else None
     embedder.send(SigObjSetup(SignatureObject(
         subfilter=SigSeedSubFilter.PADES if pades else SigSeedSubFilter.ADOBE_PKCS7_DETACHED,
         timestamp=datetime.now().astimezone() if pades else None,
         bytes_reserved=65536,
-    ), appearance_setup=appearance))
+    ), mdp_setup=mdp_setup, appearance_setup=appearance))
     # pyHanko computes a SHA-256 digest while reserving the PDF byte range.
     # Only the offsets and the actual PDF bytes are passed to Windows CryptoAPI.
     prepared, stream = embedder.send(SigIOSetup(md_algorithm="sha256"))
