@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+import gzip
 import hashlib
 import io
 import json
@@ -284,6 +285,23 @@ def check_public_gost512(directory, command):
     print("PASS: verified the public RFC 9215 GOST-512 signature and rejected altered bytes.")
 
 
+def check_gost512_pdf(dotnet, assembly):
+    sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
+    original = gzip.decompress(base64.b64decode(sample.read_bytes()))
+    report, = inspect_signatures(PdfFileReader(io.BytesIO(original)), dotnet, assembly)
+    assert report["subfilter"] == "/ETSI.CAdES.detached", report
+    assert report["digest_oid"] == "1.2.643.7.1.1.2.3", report
+    assert report["coverage"] == "ENTIRE_FILE", report
+    assert report["intact"] and report["cryptographically_valid"], report
+    assert all(value is True for value in report["pades_baseline_markers"].values()), report
+
+    changed = original.replace(b"30 30 re", b"31 30 re", 1)
+    assert changed != original
+    report, = inspect_signatures(PdfFileReader(io.BytesIO(changed)), dotnet, assembly)
+    assert report["coverage"] == "ENTIRE_FILE" and report["intact"] is False, report
+    print("PASS: verified a complete PDF with synthetic GOST-512 PAdES and rejected a changed page.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dotnet", default="dotnet")
@@ -332,6 +350,7 @@ def main():
         check_certificates(directory, command, signature, args.check_csp)
         if args.check_csp:
             check_public_gost512(directory, command)
+            check_gost512_pdf(args.dotnet, args.assembly)
     print("PASS: both xref types, existing field, two revisions, tampering, unsupported PDFs, SIG/P7S.")
 
 
