@@ -138,6 +138,9 @@ internal static class MchdInspection
             format = isTax ? "FNS_5.03" : "EMCHD_1",
             schema_valid = conforms,
             registration_id = isTax ? (string?)header?.Attribute("РегНомДовер") : (string?)details?.Attribute("НомДовер"),
+            parent_registration_id = isTax && isDelegated ? (string?)details?.Attribute("РегНомДовN") : null,
+            original_registration_id = isTax && isDelegated
+                ? (string?)details?.Element("СвОснДов")?.Attribute("РегНомДов0") : null,
             issued = isTax ? null : begin,
             effective_from = isTax ? begin : null,
             expires = end,
