@@ -233,6 +233,7 @@ public partial class WorkspaceWindow : Window
         TestPades.IsEnabled = DocumentTools.IsEnabled;
         TestThumbprint.IsEnabled = TokenSelection.IsEnabled = DocumentTools.IsEnabled;
         SignButton.IsEnabled = !busy && document is not null && ShowMarker.IsChecked == true && HasTestSelection;
+        SignExistingButton.IsEnabled = !busy && document is not null && HasTestSelection;
         Previous.IsEnabled = pageIndex > 0;
         Next.IsEnabled = document is not null && pageIndex + 1 < document.PageCount;
         PageLabel.Text = document is null ? "—" : $"{pageIndex + 1} / {document.PageCount}";
@@ -557,6 +558,7 @@ public partial class WorkspaceWindow : Window
         bool visible = document is not null && ShowMarker.IsChecked == true;
         Marker.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         SignButton.IsEnabled = visible && !busy && HasTestSelection;
+        SignExistingButton.IsEnabled = !busy && document is not null && HasTestSelection;
         SuggestPlacementButton.IsEnabled = visible && !busy;
         PlacementHint.Text = "";
         QueueStampPreview(visible);
@@ -829,9 +831,47 @@ public partial class WorkspaceWindow : Window
         if (TokenList.SelectedItem is TokenCertificate certificate)
             TestThumbprint.Text = certificate.Thumbprint;
     }
-    private async void SaveTestCopy(object sender, RoutedEventArgs args)
+    private async void SaveExistingField(object sender, RoutedEventArgs args)
     {
-        if (sourcePath is null || sourceHash is null || busy || ShowMarker.IsChecked != true || !HasTestSelection)
+        if (sourcePath is null || sourceHash is null || busy || !HasTestSelection)
+            return;
+        string[] fields;
+        SetBusy(true);
+        try { fields = await PdfToolchain.Discover().ListEmptyFieldsAsync(sourcePath, sourceHash); }
+        catch (Exception error)
+        {
+            Status.Text = $"Не удалось прочитать поля подписи. {error.Message}";
+            return;
+        }
+        finally { SetBusy(false); }
+        if (fields.Length == 0)
+        {
+            Status.Text = "В PDF нет незаполненных полей подписи.";
+            return;
+        }
+        var choices = new ComboBox { ItemsSource = fields, SelectedIndex = 0, Margin = new Thickness(12) };
+        System.Windows.Automation.AutomationProperties.SetName(choices, "Пустое поле подписи");
+        var confirm = new Button { Content = "Выбрать поле", IsDefault = true, Margin = new Thickness(12, 0, 12, 12) };
+        var panel = new StackPanel();
+        panel.Children.Add(choices);
+        panel.Children.Add(confirm);
+        var picker = new Window
+        {
+            Owner = this, Title = "Пустое поле подписи", Content = panel,
+            Width = 380, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        confirm.Click += (_, _) => picker.DialogResult = true;
+        if (picker.ShowDialog() == true && choices.SelectedItem is string field)
+            await ChooseTestCopyAsync(field);
+    }
+
+    private async void SaveTestCopy(object sender, RoutedEventArgs args) => await ChooseTestCopyAsync();
+
+    private async Task ChooseTestCopyAsync(string? existingField = null)
+    {
+        if (sourcePath is null || sourceHash is null || busy || !HasTestSelection
+            || (existingField is null && ShowMarker.IsChecked != true))
             return;
         string? thumbprint = SelectedThumbprint;
         if (thumbprint is not null && MessageBox.Show(this,
@@ -846,10 +886,11 @@ public partial class WorkspaceWindow : Window
         };
         if (picker.ShowDialog(this) is not true)
             return;
-        await SaveTestCopyAsync(picker.FileName, thumbprint, TestPades.IsChecked == true);
+        await SaveTestCopyAsync(picker.FileName, thumbprint, TestPades.IsChecked == true, existingField);
     }
 
-    private async Task<bool> SaveTestCopyAsync(string output, string? thumbprint = null, bool pades = false)
+    private async Task<bool> SaveTestCopyAsync(string output, string? thumbprint = null, bool pades = false,
+        string? existingField = null)
     {
         if (sourcePath is null || sourceHash is null || busy)
             return false;
@@ -858,7 +899,8 @@ public partial class WorkspaceWindow : Window
         try
         {
             Status.Text = thumbprint is null ? "Создаётся тестовая подпись RSA…" : "Создаётся тестовая подпись ГОСТ…";
-            await PdfToolchain.Discover().SignTestCopyAsync(sourcePath, output, sourceHash, pageIndex + 1, Placement, profile, thumbprint, pades);
+            await PdfToolchain.Discover().SignTestCopyAsync(sourcePath, output, sourceHash, pageIndex + 1, Placement,
+                profile, thumbprint, pades, existingField);
             Status.Text = $"Тестовая копия сохранена: {output}";
             return true;
         }
@@ -895,14 +937,22 @@ public partial class WorkspaceWindow : Window
         if (openDocuments.Count != 0 || document is not null || Paper.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Closing the last tab did not clear the viewer.");
     }
-    internal async Task CheckSigningAsync(string input, string output, bool pades)
+    internal async Task CheckSigningAsync(string input, string output, bool pades, bool useExistingField)
     {
         if (!await OpenPathAsync(input))
             throw new InvalidOperationException(Status.Text);
-        if (document!.PageCount > 1)
-            await ChangePageAsync(1);
-        ShowMarker.IsChecked = true;
-        if (!await SaveTestCopyAsync(output, pades: pades))
+        string? existingField = null;
+        if (useExistingField)
+        {
+            existingField = (await PdfToolchain.Discover().ListEmptyFieldsAsync(sourcePath!, sourceHash!)).Single();
+        }
+        else
+        {
+            if (document!.PageCount > 1)
+                await ChangePageAsync(1);
+            ShowMarker.IsChecked = true;
+        }
+        if (!await SaveTestCopyAsync(output, pades: pades, existingField: existingField))
             throw new InvalidOperationException(Status.Text);
     }
     internal async Task CheckPreviewAsync(string input)

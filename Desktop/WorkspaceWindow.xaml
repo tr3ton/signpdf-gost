@@ -122,8 +122,12 @@
                 <TabControl x:Name="InspectorTabs">
                     <TabItem Header="Отметка">
                         <DockPanel Margin="10">
-                            <Button x:Name="SignButton" DockPanel.Dock="Bottom" Content="Сохранить тестовую копию"
-                                    Click="SaveTestCopy" Margin="0,10,0,0" IsEnabled="False"/>
+                            <StackPanel DockPanel.Dock="Bottom">
+                                <Button x:Name="SignExistingButton" Content="Подписать существующее поле…"
+                                        Click="SaveExistingField" Margin="0,10,0,0" IsEnabled="False"/>
+                                <Button x:Name="SignButton" Content="Сохранить тестовую копию"
+                                        Click="SaveTestCopy" Margin="0,4,0,0" IsEnabled="False"/>
+                            </StackPanel>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel>
                                     <CheckBox x:Name="ShowMarker" Content="Показать макет" IsEnabled="False"

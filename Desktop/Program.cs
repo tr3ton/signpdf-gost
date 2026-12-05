@@ -12,7 +12,7 @@ internal static class Program
     {
         var app = new Application();
         var window = new WorkspaceWindow();
-        if (args is [var mode, var input, var outputPath] && mode is "--smoke" or "--sign-smoke" or "--pades-smoke" or "--tabs-smoke" or "--batch-smoke")
+        if (args is [var mode, var input, var outputPath] && mode is "--smoke" or "--sign-smoke" or "--pades-smoke" or "--existing-field-smoke" or "--tabs-smoke" or "--batch-smoke")
         {
             window.ShowActivated = false;
             window.ShowInTaskbar = false;
@@ -43,9 +43,10 @@ internal static class Program
                         app.Shutdown(0);
                         return;
                     }
-                    if (mode is "--sign-smoke" or "--pades-smoke")
+                    if (mode is "--sign-smoke" or "--pades-smoke" or "--existing-field-smoke")
                     {
-                        await window.CheckSigningAsync(input, outputPath, mode == "--pades-smoke");
+                        await window.CheckSigningAsync(input, outputPath, mode == "--pades-smoke",
+                            mode == "--existing-field-smoke");
                         app.Shutdown(0);
                         return;
                     }

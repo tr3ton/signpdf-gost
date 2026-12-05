@@ -34,21 +34,30 @@ internal sealed record PdfToolchain(string Python, string Workbench, string Dotn
     }
 
     internal async Task SignTestCopyAsync(string input, string output, string hash, uint page, Rect placement,
-        StampProfile profile, string? thumbprint, bool pades)
+        StampProfile profile, string? thumbprint, bool pades, string? existingField = null)
     {
         var arguments = new List<string>
         {
             Workbench, thumbprint is null ? "sign-test-rsa" : "sign-test-gost", input, output,
-            "--field", $"Test-{Guid.NewGuid():N}",
+            $"--field={existingField ?? $"Test-{Guid.NewGuid():N}"}",
             "--expected-sha256", hash,
             "--dotnet", Dotnet, "--assembly", Assembly, "--stamp-profile", "-"
         };
-        arguments.AddRange(PlacementArguments(page, placement));
+        if (existingField is null)
+            arguments.AddRange(PlacementArguments(page, placement));
+        else
+            arguments.Add("--existing");
         if (thumbprint is not null)
             arguments.AddRange(["--test-thumbprint", thumbprint, "--confirm-test-key"]);
         if (pades)
             arguments.Add("--pades-b-b");
         await RunAsync([.. arguments], JsonSerializer.Serialize(profile));
+    }
+
+    internal async Task<string[]> ListEmptyFieldsAsync(string input, string hash)
+    {
+        string json = await RunAsync([Workbench, "list-empty-fields", input, "--expected-sha256", hash]);
+        return JsonSerializer.Deserialize<string[]>(json) ?? [];
     }
 
     internal async Task<byte[]> PreviewAsync(string input, string hash, uint page, Rect placement,

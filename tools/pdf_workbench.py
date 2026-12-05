@@ -626,6 +626,9 @@ def main():
     inspect.add_argument("--assembly", type=Path)
     inspect.add_argument("--expected-sha256")
     inspect.add_argument("--certificates", action="store_true")
+    fields = commands.add_parser("list-empty-fields")
+    fields.add_argument("input", type=Path)
+    fields.add_argument("--expected-sha256")
     preview = commands.add_parser("stamp-preview")
     preview.add_argument("input", type=Path)
     preview.add_argument("--expected-sha256")
@@ -667,11 +670,14 @@ def main():
         source = args.input.read_bytes()
         if args.expected_sha256 and hashlib.sha256(source).hexdigest() != args.expected_sha256.lower():
             raise ValueError("PDF changed after it was opened. Open it again.")
-        if args.command == "inspect":
+        if args.command in ("inspect", "list-empty-fields"):
             reader = PdfFileReader(io.BytesIO(source), strict=True)
             if reader.security_handler is not None:
                 raise ValueError("Encrypted PDF inspection requires password support.")
-            result = inspect_signatures(reader, args.dotnet, args.assembly, certificates=args.certificates)
+            if args.command == "inspect":
+                result = inspect_signatures(reader, args.dotnet, args.assembly, certificates=args.certificates)
+            else:
+                result = [name for name, _, _ in enumerate_sig_fields(reader, filled_status=False)]
         elif args.command == "stamp-preview":
             certificate = (describe_test_certificate(args.dotnet, args.assembly, args.test_thumbprint)
                            if args.test_thumbprint else None)
