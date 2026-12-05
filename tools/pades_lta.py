@@ -9,8 +9,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from asn1crypto import pem, x509
-from cryptography.exceptions import UnsupportedAlgorithm
+from asn1crypto import algos, core, pem, x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.validation import validate_pdf_timestamp
 from pyhanko.sign.validation.ades import ades_lta_validation
@@ -26,8 +26,43 @@ from pyhanko_certvalidator.context import CertValidationPolicySpec
 from pyhanko_certvalidator.errors import PathError, RevokedError, ValidationError
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, REQUIRE_REVINFO
 from pyhanko_certvalidator.registry import SimpleTrustManager
+from pyhanko_certvalidator.sig_validate import DEFAULT_VALIDATION_CONTEXT, DefaultSignatureValidator
 
 from pdf_workbench import CREATE_NO_WINDOW, GOST_DIGESTS, backend_command, cms_payload, inspect_signatures
+
+
+class SignedDer(core.Sequence):
+    _fields = [
+        ("data", core.Any),
+        ("algorithm", algos.SignedDigestAlgorithm),
+        ("signature", core.OctetBitString),
+    ]
+
+
+class CspSignatureValidator(DefaultSignatureValidator):
+    def __init__(self, dotnet, assembly):
+        self.command = backend_command(dotnet, assembly)
+
+    def validate_signature(self, signature, signed_data, public_key_info, signature_algorithm,
+                           context=DEFAULT_VALIDATION_CONTEXT):
+        if signature_algorithm["algorithm"].dotted not in ("1.2.643.7.1.1.3.2", "1.2.643.7.1.1.3.3"):
+            return super().validate_signature(signature, signed_data, public_key_info, signature_algorithm, context)
+        if context.prehashed:
+            raise UnsupportedAlgorithm("GOST verification requires the original DER payload.")
+        encoded = SignedDer({
+            "data": core.Any.load(signed_data, strict=True),
+            "algorithm": signature_algorithm,
+            "signature": signature,
+        }).dump()
+        with tempfile.TemporaryDirectory(prefix="signpdf-verify-der-") as directory:
+            payload = Path(directory) / "signed.der"
+            issuer = Path(directory) / "issuer.der"
+            payload.write_bytes(encoded)
+            issuer.write_bytes(public_key_info.dump())
+            result = subprocess.run([*self.command, "verify-signed-der", str(payload), str(issuer)],
+                                    capture_output=True, creationflags=CREATE_NO_WINDOW)
+        if result.returncode:
+            raise InvalidSignature("Windows could not verify the GOST signature.")
 
 
 def read_root(path):
@@ -84,19 +119,20 @@ def inspect_signer_at(signature, time, roots, dss, dotnet, assembly):
         "chain_trusted": signer["chain_trusted"],
         "revocation_using_windows_cache": signer["revocation"],
         "revocation_using_embedded_evidence": check_archived_revocation(
-            certificate_info.signer_cert, certificate_info.other_certs, datetime.fromisoformat(time), roots, dss
+            certificate_info.signer_cert, certificate_info.other_certs, datetime.fromisoformat(time), roots, dss,
+            signature_validator=CspSignatureValidator(dotnet, assembly)
         ),
         "chain_flags": signer["chain_flags"],
     }
 
 
-def check_archived_revocation(certificate, intermediates, time, roots, dss):
+def check_archived_revocation(certificate, intermediates, time, roots, dss, *, signature_validator=None):
     if not (dss.crls or dss.ocsps):
         return "not_established"
     try:
         context = dss.as_validation_context(dict(
             trust_roots=roots, other_certs=list(intermediates), moment=time,
-            allow_fetching=False, revocation_mode="require",
+            allow_fetching=False, revocation_mode="require", signature_validator=signature_validator,
         ))
         validator = CertificateValidator(certificate, validation_context=context)
         path = asyncio.run(validator.async_validate_path())

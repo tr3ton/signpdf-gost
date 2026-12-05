@@ -59,6 +59,37 @@ internal static unsafe class WindowsCrypto
     [DllImport("crypt32.dll", SetLastError = true)]
     private static extern int CryptGetMessageSignerCount(uint encoding, byte* cms, uint cmsLength);
 
+    [DllImport("crypt32.dll", SetLastError = true)]
+    private static extern bool CryptDecodeObjectEx(uint encoding, nint structureType, byte[] encoded,
+        uint length, uint flags, nint parameters, out nint decoded, ref uint decodedLength);
+
+    [DllImport("crypt32.dll", SetLastError = true)]
+    private static extern bool CryptVerifyCertificateSignature(nint provider, uint encoding,
+        byte[] encoded, uint length, nint issuerPublicKey);
+
+    [DllImport("kernel32.dll")]
+    private static extern nint LocalFree(nint memory);
+
+    internal static void VerifySignedDer(byte[] encoded, byte[] issuerPublicKey)
+    {
+        const uint X509Encoding = 1;
+        const int X509PublicKeyInfo = 8;
+        const uint DecodeAllocate = 0x8000;
+        uint keyLength = 0;
+        if (!CryptDecodeObjectEx(X509Encoding, X509PublicKeyInfo, issuerPublicKey, (uint)issuerPublicKey.Length,
+                DecodeAllocate, 0, out nint key, ref keyLength))
+            throw LastError("CryptDecodeObjectEx");
+        try
+        {
+            if (!CryptVerifyCertificateSignature(0, X509Encoding, encoded, (uint)encoded.Length, key))
+                throw LastError("CryptVerifyCertificateSignature");
+        }
+        finally
+        {
+            LocalFree(key);
+        }
+    }
+
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CryptAcquireContext(out nint provider, string? container,
         string providerName, uint providerType, uint flags);

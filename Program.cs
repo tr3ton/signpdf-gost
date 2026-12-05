@@ -117,6 +117,9 @@ try
             WindowsCrypto.Verify(File.ReadAllBytes(input), File.ReadAllBytes(signature));
             Console.WriteLine("Windows verified detached CMS integrity.");
             break;
+        case ["verify-signed-der", var der, var publicKey]:
+            WindowsCrypto.VerifySignedDer(File.ReadAllBytes(der), File.ReadAllBytes(publicKey));
+            break;
         default:
             Console.Error.WriteLine("Usage: probe | self-test [output.pdf] | sign-test-fixture THUMBPRINT output.pdf --confirm-test-key | sign-detached-test-gost INPUT THUMBPRINT OUTPUT --confirm-test-key | sign-detached-test-rsa INPUT OUTPUT | list-token-certificates | describe-test-gost THUMBPRINT | verify-detached INPUT SIGNATURE | inspect-cms-certificates SIGNATURE | inspect-mchd XML SIGNATURE SCHEMA [--representative-cert CER] [--power CODE]");
             return 2;

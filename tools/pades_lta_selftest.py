@@ -6,6 +6,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import io
 import gzip
+import json
 import logging
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from pyhanko.sign.validation.dss import DocumentSecurityStore
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
-from pades_lta import check_archived_revocation, inspect_lta, inspect_signer_at
+from pades_lta import CspSignatureValidator, check_archived_revocation, inspect_lta, inspect_signer_at
 from pdf_workbench import inspect_signatures
 from stage2_selftest import fixture
 
@@ -124,6 +125,26 @@ def check_archived_crl():
     print("PASS: historical DSS CRL for a GOST public key under an RSA issuer.")
 
 
+def check_gost_crl(dotnet, assembly, original):
+    sample = Path(__file__).with_name("fixtures") / "gost512-crl.json"
+    parts = {name: base64.b64decode(value) for name, value in json.loads(sample.read_text()).items()}
+    root = x509.Certificate.load(parts["issuer"])
+    leaf = x509.Certificate.load(parts["leaf"])
+    time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    signature_validator = CspSignatureValidator(dotnet, assembly)
+    good = parts["good_crl"]
+    for encoded, expected in ((good, "good_at_timestamp"), (parts["revoked_crl"], "revoked"),
+                              (good[:-1] + bytes([good[-1] ^ 1]), "not_established")):
+        writer = IncrementalPdfFileWriter(io.BytesIO(original))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, crls=[crl.CertificateList.load(encoded)])
+        output = io.BytesIO()
+        writer.write(output)
+        store = DocumentSecurityStore.read_dss(PdfFileReader(io.BytesIO(output.getvalue())))
+        result = check_archived_revocation(leaf, [], time, [root], store, signature_validator=signature_validator)
+        assert result == expected, (expected, result)
+    print("PASS: installed CSP verified GOST-512 certificate and CRL signatures and rejected a corrupt CRL.")
+
+
 def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
@@ -173,6 +194,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     if check_csp:
         sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
         original = gzip.decompress(base64.b64decode(sample.read_bytes()))
+        check_gost_crl(dotnet, assembly, original)
         writer = IncrementalPdfFileWriter(io.BytesIO(original))
         DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[tsa], crls=[revocation])
         timestamped = asyncio.run(PdfTimeStamper(timestamper).async_timestamp_pdf(writer, "sha256")).getvalue()
