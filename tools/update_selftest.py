@@ -68,6 +68,13 @@ def check_offline():
         assert Path(staged["application"]).is_file() and existing.read_bytes() == b"running version"
         assert Path(updates.rollback(store)["application"]) == existing.resolve()
         assert updates.rollback(store)["application"] == staged["application"]
+        assert Path(updates.rollback(store)["application"]) == existing.resolve()
+        Path(staged["application"]).write_bytes(b"modified old installation")
+        installed_again = updates.stage_archive(store, archive, payload, "0.1.0", existing)
+        assert installed_again["application"] != staged["application"]
+        assert Path(installed_again["application"]).read_bytes() == b"synthetic release component"
+        assert Path(staged["application"]).read_bytes() == b"modified old installation"
+        assert Path(updates.rollback(store)["application"]) == existing.resolve()
         for unsafe in ("signpdf/../escape", "signpdf/aux.txt", "signpdf/C:stream", "signpdf/backend/SIGNPDFGOST.EXE"):
             nasty = root / "unsafe.zip"
             make_archive(nasty, unsafe)

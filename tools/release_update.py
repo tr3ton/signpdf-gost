@@ -12,6 +12,7 @@ import stat
 import tempfile
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
 import zipfile
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -207,14 +208,15 @@ def stage_archive(root, archive, release, current, running):
             with snapshot.open("rb") as checked:
                 if hashlib.file_digest(checked, "sha256").hexdigest() != asset["sha256"]:
                     raise ValueError("Archive changed during validation.")
-            destination = root / release["version"]
             app = extract_portable(snapshot, Path(work) / "extract")
-            if destination.exists():
-                raise FileExistsError(destination)
             with locked_state(root) as state_path:
                 state = state_at(state_path, current, running)
                 if version_key(release["version"]) <= max(version_key(current), version_key(state["current"]["version"])):
                     raise ValueError("Update would install an older or identical version.")
+                destination = root / release["version"]
+                if destination.exists():
+                    # A rollback can leave this version on disk. Activate a fresh verified copy.
+                    destination = root / f"{release['version']}-{uuid4().hex}"
                 app.rename(destination)
                 next_app = {"version": release["version"], "application": str(destination / EXE)}
                 try:
