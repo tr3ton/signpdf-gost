@@ -378,7 +378,7 @@ public partial class WorkspaceWindow : Window
             var picker = new OpenFileDialog { Title = title, Filter = filter, CheckFileExists = true };
             return picker.ShowDialog(this) is true ? picker.FileName : null;
         }
-        string? xml = Pick("Выберите МЧД формата 003", "МЧД (*.xml)|*.xml");
+        string? xml = Pick("Выберите МЧД формата 003 или 5.03", "МЧД (*.xml)|*.xml");
         if (xml is null) return;
         string? signature = Pick("Выберите отсоединённую подпись МЧД", "Подпись (*.sig;*.p7s;*.sgn)|*.sig;*.p7s;*.sgn");
         if (signature is null) return;
@@ -392,8 +392,17 @@ public partial class WorkspaceWindow : Window
         {
             string json = await PdfToolchain.Discover().ExportMchdAsync(pdf, hash, xml, signature, schema, output.FileName, "", "");
             using var report = JsonDocument.Parse(json);
-            string id = report.RootElement.GetProperty("mchd_registration_id").GetString() ?? "—";
-            SignatureReport.Text = $"Комплект сохранён. Номер МЧД: {id}.\nСтруктура и целостность проверены. Полномочия и статус в реестре не установлены.";
+            var manifest = report.RootElement;
+            string id = manifest.GetProperty("mchd_registration_id").GetString() ?? "—";
+            string? parentId = manifest.GetProperty("mchd_parent_registration_id").GetString();
+            string? originalId = manifest.GetProperty("mchd_original_registration_id").GetString();
+            var lines = new List<string> { $"Комплект сохранён. Номер МЧД: {id}." };
+            if (parentId is not null)
+                lines.Add($"Предыдущая МЧД: {parentId}.");
+            if (originalId is not null)
+                lines.Add($"Первоначальная МЧД: {originalId}.");
+            lines.Add("Структура и целостность проверены. Полномочия и статус в реестре не установлены.");
+            SignatureReport.Text = string.Join("\n", lines);
             Status.Text = output.FileName;
         }
         catch (Exception error)

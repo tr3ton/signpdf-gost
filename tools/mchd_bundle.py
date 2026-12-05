@@ -59,7 +59,11 @@ def export_bundle(pdf, xml, signature, schema, output, dotnet, assembly, *, fiel
     manifest = {
         "schema": 1,
         "pdf_signature_field": selected["field"],
+        "mchd_format": authority["format"],
         "mchd_registration_id": authority["registration_id"],
+        "mchd_parent_registration_id": authority["parent_registration_id"],
+        "mchd_original_registration_id": authority["original_registration_id"],
+        "delegation_chain": authority["delegation_chain"],
         "representative_match": authority["representative_match"],
         "registry_status": authority["registry_status"],
         "issuer_authority": authority["issuer_authority"],

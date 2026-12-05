@@ -120,6 +120,13 @@ def main():
         report = export_bundle(pdf, xml, signature, args.schema, bundle, args.dotnet, args.assembly)
         assert report["representative_match"] == "certificate_identifiers_missing"
         with zipfile.ZipFile(bundle) as archive:
+            manifest = json.loads(archive.read("verification.json"))
+            assert manifest == report
+            assert manifest["registry_status"] == "not_checked"
+            if args.tax_delegated:
+                assert manifest["delegation_chain"] == "not_checked"
+                assert manifest["mchd_parent_registration_id"] == result["parent_registration_id"]
+                assert manifest["mchd_original_registration_id"] == result["original_registration_id"]
             for name, digest in report["sha256"].items():
                 assert hashlib.sha256(archive.read(name)).hexdigest() == digest
         xml.write_bytes(xml_bytes + b"\n")
