@@ -1,11 +1,14 @@
 param(
     [Parameter(Mandatory)] [string] $Backend,
+    [string] $Python = 'python',
+    [string] $Workbench = (Join-Path $PSScriptRoot '../tools/pdf_workbench.py'),
     [string] $CspTest = (Join-Path $env:ProgramFiles 'Crypto Pro/CSP/csptest.exe'),
     [ValidateSet('exchange', 'signature')] [string] $KeyType = 'exchange'
 )
 
 $ErrorActionPreference = 'Stop'
 $executable = (Resolve-Path -LiteralPath $Backend).Path
+$workbenchScript = (Resolve-Path -LiteralPath $Workbench).Path
 $csptest = (Resolve-Path -LiteralPath $CspTest).Path
 $id = 'SignPdfGostSynthetic512-' + [guid]::NewGuid().ToString('N')
 $subject = "CN=$id"
@@ -16,7 +19,16 @@ $data = Join-Path $work 'data.bin'
 $appSignature = Join-Path $work 'signpdf.p7s'
 $cspSignature = Join-Path $work 'csptest.p7s'
 $appPdf = Join-Path $work 'signpdf.pdf'
+$fixture = Join-Path $work 'rsa-fixture.pdf'
+$padesPdf = Join-Path $work 'signpdf-pades.pdf'
+$alteredPdf = Join-Path $work 'signpdf-pades-altered.pdf'
 [IO.File]::WriteAllText($data, 'SignPDF ГОСТ: generated test content.')
+
+function Read-Signatures([string] $Pdf) {
+    $result = & $Python -B $workbenchScript inspect $Pdf --assembly $executable
+    if ($LASTEXITCODE) { throw 'SignPDF could not inspect the generated PDF.' }
+    ($result -join [Environment]::NewLine) | ConvertFrom-Json
+}
 
 try {
     # The CSP may open its interactive random number generator.
@@ -66,8 +78,34 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'SignPDF could not verify its own detached signature.' }
     & $executable sign-test-fixture $thumbprint $appPdf --confirm-test-key
     if ($LASTEXITCODE -ne 0) { throw 'SignPDF did not produce the embedded GOST-512 CMS signature.' }
+    $cms = @(Read-Signatures $appPdf)
+    if ($cms.Count -ne 1 -or $cms[0].digest_oid -ne '1.2.643.7.1.1.2.3' -or
+            $cms[0].coverage -ne 'ENTIRE_FILE' -or !$cms[0].cryptographically_valid) {
+        throw 'Embedded CMS does not verify as GOST-512 over the complete PDF.'
+    }
 
-    "PASS: detached and embedded GOST-512 signing on generated test data."
+    & $executable self-test $fixture
+    if ($LASTEXITCODE) { throw 'Unable to create the synthetic input PDF.' }
+    & $Python -B $workbenchScript sign-test-gost $fixture $padesPdf --field Gost512 --assembly $executable `
+        --test-thumbprint $thumbprint --confirm-test-key --pades-b-b
+    if ($LASTEXITCODE) { throw 'SignPDF did not produce the GOST-512 PAdES test signature.' }
+    $pades = @(Read-Signatures $padesPdf | Where-Object field -eq Gost512)
+    if ($pades.Count -ne 1 -or $pades[0].digest_oid -ne '1.2.643.7.1.1.2.3' -or
+            $pades[0].coverage -ne 'ENTIRE_FILE' -or !$pades[0].cryptographically_valid -or
+            $pades[0].pades_baseline_markers.cms_certificate_binding -ne $true) {
+        throw 'PAdES verification did not confirm the GOST-512 digest, full coverage and certificate binding.'
+    }
+    $bytes = [IO.File]::ReadAllBytes($padesPdf)
+    $offset = [Text.Encoding]::Latin1.GetString($bytes).IndexOf('SignPDF GOST - Test document', [StringComparison]::Ordinal)
+    if ($offset -lt 0) { throw 'Synthetic PDF content marker is missing.' }
+    $bytes[$offset] = [byte][char]'X'
+    [IO.File]::WriteAllBytes($alteredPdf, $bytes)
+    $altered = @(Read-Signatures $alteredPdf | Where-Object field -eq Gost512)
+    if ($altered.Count -ne 1 -or $altered[0].coverage -ne 'ENTIRE_FILE' -or $altered[0].intact -ne $false) {
+        throw 'The PDF verifier did not report a cryptographic failure for the altered input.'
+    }
+
+    "PASS: detached CMS, embedded CMS and PAdES GOST-512 signing, full coverage and tamper rejection."
 }
 finally {
     Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -EQ $subject | ForEach-Object {
