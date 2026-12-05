@@ -1,6 +1,7 @@
 """Check MChD parsing, detached verification and export against the official XSD."""
 
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -76,7 +77,10 @@ def main():
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--tax", action="store_true", help="Test the FNS 5.03 schema and CP1251 XML.")
     profile.add_argument("--tax-delegated", action="store_true", help="Test the FNS 5.03 delegation variant.")
+    parser.add_argument("--check-gost", action="store_true", help="Verify a synthetic GOST-512 signature using the installed CSP.")
     args = parser.parse_args()
+    if args.check_gost and not args.tax:
+        parser.error("--check-gost requires --tax")
     is_tax = args.tax or args.tax_delegated
     command = backend_command(args.dotnet, args.assembly)
     with tempfile.TemporaryDirectory() as directory:
@@ -143,6 +147,16 @@ def main():
         assert result["schema_valid"] and result["signature_integrity"] == "invalid", result
         xml.write_bytes(b'<!DOCTYPE test SYSTEM "file:///C:/test"><test/>')
         assert subprocess.run(inspect, capture_output=True).returncode == 1
+        if args.check_gost:
+            gost_fixture = Path(__file__).with_name("fixtures") / "fns-503-gost512.sig.b64"
+            signature.write_bytes(base64.b64decode(gost_fixture.read_bytes()))
+            xml.write_bytes(xml_bytes)
+            result = json.loads(subprocess.check_output(inspect))
+            assert result["schema_valid"] and result["signature_integrity"] == "verified", result
+            xml.write_bytes(xml_bytes + b"\n")
+            result = json.loads(subprocess.check_output(inspect))
+            assert result["schema_valid"] and result["signature_integrity"] == "invalid", result
+            print("PASS: installed CSP verified the synthetic FNS 5.03 GOST-512 signature and rejected altered XML.")
     profile = "FNS 5.03 delegation" if args.tax_delegated else "FNS 5.03" if is_tax else "EMCHD_1"
     print(f"PASS: official {profile} schema, detached RSA, certificate identifier, package integrity and XML rejection.")
 
