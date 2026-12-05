@@ -8,12 +8,14 @@ from pathlib import Path
 
 from asn1crypto import pem, x509
 from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.validation import validate_pdf_timestamp
 from pyhanko.sign.validation.ades import ades_lta_validation
 from pyhanko.sign.validation.dss import DocumentSecurityStore, NoDSSFoundError
 from pyhanko.sign.validation.policy_decl import (
     CertificateFetchingRule, PdfSignatureValidationSpec, RevinfoOnlineFetchingRule,
     RevocationInfoGatheringSpec, SignatureValidationSpec,
 )
+from pyhanko.sign.validation.errors import SignatureValidationError
 from pyhanko_certvalidator.context import CertValidationPolicySpec
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, REQUIRE_REVINFO
 from pyhanko_certvalidator.registry import SimpleTrustManager
@@ -30,6 +32,21 @@ def read_root(path):
     return x509.Certificate.load(data, strict=True)
 
 
+def check_timestamp_trust(stamp, native_status, dss, roots):
+    if native_status["signature"] != "verified" or dss is None or not roots:
+        return "not_established"
+    if stamp.signer_info["digest_algorithm"]["algorithm"].dotted in GOST_DIGESTS:
+        return "unsupported_algorithm"
+    try:
+        context = dss.as_validation_context(dict(trust_roots=roots, allow_fetching=False, revocation_mode="require"))
+        status = validate_pdf_timestamp(stamp, validation_context=context, skip_diff=True)
+    except (SignatureValidationError, ValueError, NotImplementedError):
+        return "not_established"
+    if not (status.intact and status.valid and status.trusted):
+        return "not_established"
+    return "verified_with_selected_roots"
+
+
 def inspect_lta(source, roots, *, dotnet=None, assembly=None):
     reader = PdfFileReader(io.BytesIO(source), strict=True)
     if reader.security_handler is not None:
@@ -38,6 +55,7 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
         dss = DocumentSecurityStore.read_dss(reader)
         evidence = {"certificates": len(dss.certs), "crls": len(dss.crls), "ocsps": len(dss.ocsps)}
     except NoDSSFoundError:
+        dss = None
         evidence = None
     signatures = reader.embedded_signatures
     stamps = [(index, item) for index, item in enumerate(signatures)
@@ -76,6 +94,9 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                         "revision": integrity[position]["revision"],
                         "coverage": integrity[position]["coverage"],
                         "signature": integrity[position]["document_timestamp"]["signature"],
+                        "tsa_trust": check_timestamp_trust(
+                            signatures[position], integrity[position]["document_timestamp"], dss, roots
+                        ),
                     }
                     for position in later
                 ]

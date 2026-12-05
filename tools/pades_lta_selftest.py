@@ -1,8 +1,11 @@
 """Exercise local PAdES LTA evidence with synthetic trust and a synthetic TSA."""
 
 import argparse
+import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 import io
+import gzip
 import logging
 from pathlib import Path
 
@@ -14,8 +17,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.fields import SigSeedSubFilter
-from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
+from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, PdfTimeStamper, SimpleSigner
 from pyhanko.sign.timestamps import DummyTimeStamper
+from pyhanko.sign.validation.dss import DocumentSecurityStore
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
@@ -54,7 +58,7 @@ def private_data(owner):
     ))
 
 
-def check_lta(dotnet="dotnet", assembly=None):
+def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
     ca_key, signer_key, tsa_key = key(), key(), key()
@@ -98,12 +102,35 @@ def check_lta(dotnet="dotnet", assembly=None):
         _, modified_timestamp = inspect_signatures(PdfFileReader(io.BytesIO(changed)),
                                                    dotnet, assembly)
         assert modified_timestamp["document_timestamp"]["signature"] == "unverified", modified_timestamp
+    if check_csp:
+        sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
+        original = gzip.decompress(base64.b64decode(sample.read_bytes()))
+        writer = IncrementalPdfFileWriter(io.BytesIO(original))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[tsa], crls=[revocation])
+        timestamped = asyncio.run(PdfTimeStamper(timestamper).async_timestamp_pdf(writer, "sha256")).getvalue()
+        report, = inspect_lta(timestamped, [root], dotnet=dotnet, assembly=assembly)
+        assert report["result"] == "algorithm_not_supported_for_lta", report
+        assert report["pdf_signature_integrity"]["cryptographically_valid"] is True, report
+        timestamp, = report["document_timestamp_integrity"]
+        assert timestamp["signature"] == "verified", report
+        assert timestamp["tsa_trust"] == "verified_with_selected_roots", report
+        untrusted, = inspect_lta(timestamped, [], dotnet=dotnet, assembly=assembly)
+        assert untrusted["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", untrusted
+        changed = timestamped.replace(b"30 30 re", b"31 30 re", 1)
+        assert changed != timestamped
+        altered, = inspect_lta(changed, [root], dotnet=dotnet, assembly=assembly)
+        assert altered["pdf_signature_integrity"]["cryptographically_valid"] is False, altered
+        assert altered["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", altered
+        print("PASS: GOST-512 PDF integrity and separately trusted RSA document timestamp with embedded CRL.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", type=Path)
+    parser.add_argument("--check-csp", action="store_true")
     args = parser.parse_args()
-    check_lta(args.dotnet, args.assembly)
+    if args.check_csp and args.assembly is None:
+        parser.error("--check-csp requires --assembly")
+    check_lta(args.dotnet, args.assembly, check_csp=args.check_csp)
     print("PASS: synthetic PAdES LTA, embedded CRL, document timestamp and explicit trust roots.")
