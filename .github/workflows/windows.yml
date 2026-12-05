@@ -58,7 +58,7 @@ jobs:
         run: |
           dotnet run --no-build -c Release -- self-test out/release/smoke-fixture.pdf
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./packaging/test-portable.ps1 -Archive out/release/SignPDF-GOST-0.1.0-win-x64.zip -Fixture out/release/smoke-fixture.pdf
+          ./packaging/test-portable.ps1 -Archive out/release/SignPDF-GOST-0.1.0-win-x64.zip -Fixture out/release/smoke-fixture.pdf -MchdTestPython (Get-Command python).Source
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'workflow_dispatch'
         with:

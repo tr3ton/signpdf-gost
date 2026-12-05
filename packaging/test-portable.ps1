@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)] [string] $Archive,
-    [Parameter(Mandatory)] [string] $Fixture
+    [Parameter(Mandatory)] [string] $Fixture,
+    [string] $MchdTestPython
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,4 +43,8 @@ try {
 finally {
     $env:PATH = $originalPath
     $env:DOTNET_ROOT = $originalDotnetRoot
+}
+if ($MchdTestPython) {
+    & (Join-Path $PSScriptRoot 'test-mchd.ps1') -Python $MchdTestPython -Assembly $backend -PortablePayload $payload
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }

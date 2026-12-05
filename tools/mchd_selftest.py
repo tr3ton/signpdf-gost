@@ -72,6 +72,7 @@ def main():
     parser.add_argument("--schema", required=True, type=Path)
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", required=True, type=Path)
+    parser.add_argument("--portable-payload", type=Path)
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--tax", action="store_true", help="Test the FNS 5.03 schema and CP1251 XML.")
     profile.add_argument("--tax-delegated", action="store_true", help="Test the FNS 5.03 delegation variant.")
@@ -117,7 +118,15 @@ def main():
         pdf = root / "signed.pdf"
         sign_pdf(fixture(True), pdf, "Document", False, args.dotnet, args.assembly)
         bundle = root / "bundle.zip"
-        report = export_bundle(pdf, xml, signature, args.schema, bundle, args.dotnet, args.assembly)
+        if args.portable_payload:
+            report = json.loads(subprocess.check_output([
+                str(args.portable_payload / "python/python.exe"), "-B",
+                str(args.portable_payload / "tools/mchd_bundle.py"),
+                str(pdf), str(xml), str(signature), str(args.schema), str(bundle),
+                "--assembly", str(args.assembly),
+            ]))
+        else:
+            report = export_bundle(pdf, xml, signature, args.schema, bundle, args.dotnet, args.assembly)
         assert report["representative_match"] == "certificate_identifiers_missing"
         with zipfile.ZipFile(bundle) as archive:
             manifest = json.loads(archive.read("verification.json"))

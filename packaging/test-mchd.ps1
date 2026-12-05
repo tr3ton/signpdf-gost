@@ -1,7 +1,8 @@
 param(
     [string]$Dotnet = 'dotnet',
     [string]$Python = 'python',
-    [string]$Assembly = (Join-Path $PSScriptRoot '../bin/Release/net10.0/SignPdfGost.dll')
+    [string]$Assembly = (Join-Path $PSScriptRoot '../bin/Release/net10.0/SignPdfGost.dll'),
+    [string]$PortablePayload
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,9 @@ try {
 
     $test = Join-Path $PSScriptRoot '../tools/mchd_selftest.py'
     $commonArgs = @('--dotnet', $Dotnet, '--assembly', $Assembly)
+    if ($PortablePayload) {
+        $commonArgs += @('--portable-payload', $PortablePayload)
+    }
     & $Python $test --schema $commonSchema @commonArgs
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     & $Python $test --schema $taxSchema --tax @commonArgs
