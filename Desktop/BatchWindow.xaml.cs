@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -158,7 +159,10 @@ public partial class BatchWindow : Window
             var rendered = await WorkspaceWindow.RenderPageAsync(pdf, (uint)page - 1);
             double scale = Math.Min(740 / rendered.Size.Width, 690 / rendered.Size.Height);
             double width = rendered.Size.Width * scale, height = rendered.Size.Height * scale;
-            var canvas = new Canvas { Width = width, Height = height, Background = Brushes.White };
+            const string keyboardHelp = "Стрелки перемещают отметку. Shift со стрелками меняет её размер.";
+            var canvas = new Canvas { Width = width, Height = height, Background = Brushes.White, Focusable = true };
+            AutomationProperties.SetName(canvas, "Размещение отметки");
+            AutomationProperties.SetHelpText(canvas, keyboardHelp);
             var sheet = new Image { Width = width, Height = height, Source = rendered.Bitmap, Stretch = Stretch.Fill };
             var mark = new Image { Stretch = Stretch.Fill };
             var move = new Thumb { Opacity = 0, Cursor = Cursors.SizeAll, ToolTip = "Перетащить отметку" };
@@ -174,7 +178,11 @@ public partial class BatchWindow : Window
             var placement = item.GetPlacement(page);
             var save = new Button { Content = "Применить", IsDefault = true, MinWidth = 94, Margin = new Thickness(4) };
             var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 76, Margin = new Thickness(4) };
-            var message = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var message = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
             var footer = new DockPanel();
             DockPanel.SetDock(cancel, Dock.Right);
             DockPanel.SetDock(save, Dock.Right);
@@ -184,6 +192,12 @@ public partial class BatchWindow : Window
             var layout = new DockPanel();
             DockPanel.SetDock(footer, Dock.Bottom);
             layout.Children.Add(footer);
+            var shortcuts = new TextBlock
+            {
+                Text = keyboardHelp, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4, 8, 4)
+            };
+            DockPanel.SetDock(shortcuts, Dock.Top);
+            layout.Children.Add(shortcuts);
             layout.Children.Add(new ScrollViewer { Content = canvas });
             var editor = new Window
             {
@@ -225,18 +239,41 @@ public partial class BatchWindow : Window
                     move.IsEnabled = resize.IsEnabled = true;
                 }
             }
-            move.DragDelta += (_, drag) =>
+            void AdjustPlacement(double dx, double dy, bool changeSize)
             {
-                placement.X = Math.Clamp(placement.X + drag.HorizontalChange / width, 0, 1 - placement.Width);
-                placement.Y = Math.Clamp(placement.Y + drag.VerticalChange / height, 0, 1 - placement.Height);
+                if (changeSize)
+                {
+                    placement.Width = Math.Clamp(placement.Width + dx, 0.16, Math.Max(0.16, 1 - placement.X));
+                    placement.Height = Math.Clamp(placement.Height + dy, 0.06, Math.Max(0.06, 1 - placement.Y));
+                }
+                else
+                {
+                    placement.X = Math.Clamp(placement.X + dx, 0, Math.Max(0, 1 - placement.Width));
+                    placement.Y = Math.Clamp(placement.Y + dy, 0, Math.Max(0, 1 - placement.Height));
+                }
                 DrawPlacement();
-            };
-            resize.DragDelta += (_, drag) =>
+            }
+            move.DragDelta += (_, drag) => AdjustPlacement(drag.HorizontalChange / width, drag.VerticalChange / height, false);
+            resize.DragDelta += (_, drag) => AdjustPlacement(drag.HorizontalChange / width, drag.VerticalChange / height, true);
+            canvas.PreviewKeyDown += async (_, key) =>
             {
-                placement.Width = Math.Clamp(placement.Width + drag.HorizontalChange / width, 0.16, Math.Max(0.16, 1 - placement.X));
-                placement.Height = Math.Clamp(placement.Height + drag.VerticalChange / height, 0.06, Math.Max(0.06, 1 - placement.Y));
-                DrawPlacement();
+                var (dx, dy) = key.Key switch
+                {
+                    Key.Left => (-0.01, 0.0),
+                    Key.Right => (0.01, 0.0),
+                    Key.Up => (0.0, -0.01),
+                    Key.Down => (0.0, 0.01),
+                    _ => (0.0, 0.0)
+                };
+                if (dx == 0 && dy == 0)
+                    return;
+                key.Handled = true;
+                if (!move.IsEnabled)
+                    return;
+                AdjustPlacement(dx, dy, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+                await RefreshMarkAsync();
             };
+            editor.ContentRendered += (_, _) => canvas.Focus();
             move.DragCompleted += async (_, _) => await RefreshMarkAsync();
             resize.DragCompleted += async (_, _) => await RefreshMarkAsync();
             save.Click += (_, _) => editor.DialogResult = true;
