@@ -18,7 +18,7 @@ from pyhanko_certvalidator.context import CertValidationPolicySpec
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, REQUIRE_REVINFO
 from pyhanko_certvalidator.registry import SimpleTrustManager
 
-from pdf_workbench import GOST_DIGESTS
+from pdf_workbench import GOST_DIGESTS, inspect_signatures
 
 
 def read_root(path):
@@ -30,7 +30,7 @@ def read_root(path):
     return x509.Certificate.load(data, strict=True)
 
 
-def inspect_lta(source, roots):
+def inspect_lta(source, roots, *, dotnet=None, assembly=None):
     reader = PdfFileReader(io.BytesIO(source), strict=True)
     if reader.security_handler is not None:
         raise ValueError("Encrypted PDFs require separate handling.")
@@ -39,7 +39,9 @@ def inspect_lta(source, roots):
         evidence = {"certificates": len(dss.certs), "crls": len(dss.crls), "ocsps": len(dss.ocsps)}
     except NoDSSFoundError:
         evidence = None
-    stamps = [item for item in reader.embedded_signatures if item.sig_object.get("/Type") == "/DocTimeStamp"]
+    signatures = reader.embedded_signatures
+    stamps = [(index, item) for index, item in enumerate(signatures)
+              if item.sig_object.get("/Type") == "/DocTimeStamp"]
     policy = CertValidationPolicySpec(SimpleTrustManager.build(trust_roots=roots),
                                       CertRevTrustPolicy(REQUIRE_REVINFO))
     offline = RevocationInfoGatheringSpec(
@@ -48,15 +50,35 @@ def inspect_lta(source, roots):
     )
     spec = PdfSignatureValidationSpec(SignatureValidationSpec(policy, revinfo_gathering_policy=offline))
     reports = []
-    for item in reader.embedded_signatures:
+    integrity = None
+    for index, item in enumerate(signatures):
         if item.sig_object.get("/Type") == "/DocTimeStamp":
             continue
+        later = [position for position, stamp in stamps if stamp.signed_revision > item.signed_revision]
         entry = {"field": item.field_name, "dss": evidence,
-                 "later_document_timestamps": sum(stamp.signed_revision > item.signed_revision for stamp in stamps)}
+                 "later_document_timestamps": len(later)}
         reports.append(entry)
         oid = item.signer_info["digest_algorithm"]["algorithm"].dotted
         if oid in GOST_DIGESTS:
             entry["result"] = "algorithm_not_supported_for_lta"
+            if assembly is not None:
+                if integrity is None:
+                    integrity = inspect_signatures(reader, dotnet, assembly)
+                signature = integrity[index]
+                entry["pdf_signature_integrity"] = {
+                    "coverage": signature["coverage"],
+                    "cryptographically_valid": signature["cryptographically_valid"],
+                    "permitted_changes": signature["docmdp_ok"],
+                }
+                entry["document_timestamp_integrity"] = [
+                    {
+                        "field": integrity[position]["field"],
+                        "revision": integrity[position]["revision"],
+                        "coverage": integrity[position]["coverage"],
+                        "signature": integrity[position]["document_timestamp"]["signature"],
+                    }
+                    for position in later
+                ]
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
         elif evidence is None or not entry["later_document_timestamps"]:
@@ -76,9 +98,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--trust-root", action="append", type=Path, required=True)
+    parser.add_argument("--dotnet", default="dotnet")
+    parser.add_argument("--assembly", type=Path, help="Also report Windows CMS and timestamp integrity for GOST.")
     args = parser.parse_args()
     try:
-        result = inspect_lta(args.input.read_bytes(), [read_root(path) for path in args.trust_root])
+        result = inspect_lta(args.input.read_bytes(), [read_root(path) for path in args.trust_root],
+                             dotnet=args.dotnet, assembly=args.assembly)
         print(json.dumps(result, indent=2))
     except Exception as error:
         parser.exit(1, f"{type(error).__name__}: {error}\n")
