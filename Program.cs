@@ -1,4 +1,5 @@
 using System.Formats.Asn1;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
@@ -98,6 +99,10 @@ try
             break;
         case ["inspect-cms-certificates", var cmsPath]:
             Console.WriteLine(CertificateInspection.InspectCms(File.ReadAllBytes(cmsPath)));
+            break;
+        case ["inspect-cms-certificates-at", var cmsPath, var verificationTime, .. var trustRoots]:
+            var instant = DateTimeOffset.Parse(verificationTime, CultureInfo.InvariantCulture);
+            Console.WriteLine(CertificateInspection.InspectCmsAt(File.ReadAllBytes(cmsPath), instant, trustRoots));
             break;
         case ["inspect-document-timestamp", var stampedData, var tokenPath]:
             Console.WriteLine(CertificateInspection.InspectDocumentTimestamp(

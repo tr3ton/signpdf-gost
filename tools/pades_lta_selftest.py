@@ -114,13 +114,22 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         timestamp, = report["document_timestamp_integrity"]
         assert timestamp["signature"] == "verified", report
         assert timestamp["tsa_trust"] == "verified_with_selected_roots", report
+        historical = report["signer_at_trusted_document_timestamp"]
+        assert historical["result"] == "checked" and historical["time"] == timestamp["time"], report
+        assert historical["within_certificate_validity"] is True and historical["chain_trusted"] is False, report
+        assert historical["revocation_using_windows_cache"] == "unavailable", report
+        signer_certificate = PdfFileReader(io.BytesIO(original)).embedded_signatures[0].signer_cert
+        pinned, = inspect_lta(timestamped, [root, signer_certificate], dotnet=dotnet, assembly=assembly)
+        assert pinned["signer_at_trusted_document_timestamp"]["chain_trusted"] is True, pinned
         untrusted, = inspect_lta(timestamped, [], dotnet=dotnet, assembly=assembly)
         assert untrusted["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", untrusted
+        assert untrusted["signer_at_trusted_document_timestamp"]["result"] == "not_established", untrusted
         changed = timestamped.replace(b"30 30 re", b"31 30 re", 1)
         assert changed != timestamped
         altered, = inspect_lta(changed, [root], dotnet=dotnet, assembly=assembly)
         assert altered["pdf_signature_integrity"]["cryptographically_valid"] is False, altered
         assert altered["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", altered
+        assert altered["signer_at_trusted_document_timestamp"]["result"] == "not_established", altered
         print("PASS: GOST-512 PDF integrity and separately trusted RSA document timestamp with embedded CRL.")
 
 

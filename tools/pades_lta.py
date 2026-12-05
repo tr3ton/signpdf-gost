@@ -2,9 +2,12 @@
 
 import argparse
 import asyncio
+from datetime import datetime
 import io
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 
 from asn1crypto import pem, x509
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -20,7 +23,7 @@ from pyhanko_certvalidator.context import CertValidationPolicySpec
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, REQUIRE_REVINFO
 from pyhanko_certvalidator.registry import SimpleTrustManager
 
-from pdf_workbench import GOST_DIGESTS, inspect_signatures
+from pdf_workbench import CREATE_NO_WINDOW, GOST_DIGESTS, backend_command, cms_payload, inspect_signatures
 
 
 def read_root(path):
@@ -45,6 +48,33 @@ def check_timestamp_trust(stamp, native_status, dss, roots):
     if not (status.intact and status.valid and status.trusted):
         return "not_established"
     return "verified_with_selected_roots"
+
+
+def inspect_signer_at(signature, time, roots, dotnet, assembly):
+    with tempfile.TemporaryDirectory(prefix="signpdf-historical-chain-") as directory:
+        root = Path(directory)
+        cms = root / "signature.p7s"
+        cms.write_bytes(cms_payload(signature))
+        paths = []
+        for index, certificate in enumerate(roots):
+            path = root / f"root-{index}.cer"
+            path.write_bytes(certificate.dump())
+            paths.append(str(path))
+        process = subprocess.run(
+            [*backend_command(dotnet, assembly), "inspect-cms-certificates-at", str(cms), time, *paths],
+            capture_output=True, creationflags=CREATE_NO_WINDOW,
+        )
+    if process.returncode:
+        return {"result": "unavailable", "time": time}
+    signer, = json.loads(process.stdout)
+    return {
+        "result": "checked",
+        "time": time,
+        "within_certificate_validity": signer["currently_valid"],
+        "chain_trusted": signer["chain_trusted"],
+        "revocation_using_windows_cache": signer["revocation"],
+        "chain_flags": signer["chain_flags"],
+    }
 
 
 def inspect_lta(source, roots, *, dotnet=None, assembly=None):
@@ -94,12 +124,22 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                         "revision": integrity[position]["revision"],
                         "coverage": integrity[position]["coverage"],
                         "signature": integrity[position]["document_timestamp"]["signature"],
+                        "time": integrity[position]["document_timestamp"].get("time"),
                         "tsa_trust": check_timestamp_trust(
                             signatures[position], integrity[position]["document_timestamp"], dss, roots
                         ),
                     }
                     for position in later
                 ]
+                entry["signer_at_trusted_document_timestamp"] = {"result": "not_established"}
+                trusted_times = [stamp["time"] for stamp in entry["document_timestamp_integrity"]
+                                 if stamp["time"] and stamp["tsa_trust"] == "verified_with_selected_roots"]
+                markers = signature["pades_baseline_markers"]
+                if (signature["cryptographically_valid"] is True and trusted_times
+                        and markers and markers["cms_certificate_binding"] is True):
+                    entry["signer_at_trusted_document_timestamp"] = inspect_signer_at(
+                        item, min(trusted_times, key=datetime.fromisoformat), roots, dotnet, assembly
+                    )
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
         elif evidence is None or not entry["later_document_timestamps"]:

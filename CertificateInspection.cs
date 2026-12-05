@@ -33,8 +33,7 @@ internal static class CertificateInspection
         try
         {
             var now = DateTimeOffset.UtcNow;
-            return JsonSerializer.Serialize(cms.SignerInfos.Cast<SignerInfo>().Select(signer =>
-                InspectSigner(signer, extra, roots, now)).ToArray(), JsonOptions);
+            return SerializeSigners(cms, extra, roots, now);
         }
         finally
         {
@@ -44,6 +43,34 @@ internal static class CertificateInspection
                 cert.Dispose();
         }
     }
+
+    internal static string InspectCmsAt(byte[] encoded, DateTimeOffset time, IEnumerable<string> rootPaths)
+    {
+        var cms = new SignedCms();
+        cms.Decode(encoded);
+        var roots = new X509Certificate2Collection();
+        var extra = cms.Certificates;
+        try
+        {
+            foreach (var path in rootPaths)
+                roots.Add(X509CertificateLoader.LoadCertificateFromFile(path));
+            if (roots.Count == 0)
+                throw new ArgumentException("At least one explicit trust root is required.");
+            return SerializeSigners(cms, extra, roots, time);
+        }
+        finally
+        {
+            foreach (var certificate in roots)
+                certificate.Dispose();
+            foreach (var certificate in extra)
+                certificate.Dispose();
+        }
+    }
+
+    private static string SerializeSigners(SignedCms cms, X509Certificate2Collection extra,
+        X509Certificate2Collection roots, DateTimeOffset time) =>
+        JsonSerializer.Serialize(cms.SignerInfos.Cast<SignerInfo>().Select(signer =>
+            InspectSigner(signer, extra, roots, time)).ToArray(), JsonOptions);
 
     private static SignerReport InspectSigner(SignerInfo signer, X509Certificate2Collection extra,
         X509Certificate2Collection roots, DateTimeOffset now)
