@@ -1,4 +1,4 @@
-"""Export a local PDF and detached EMCHD_1 evidence without modifying the inputs."""
+"""Export a local PDF and detached MChD evidence without modifying the inputs."""
 
 import argparse
 import hashlib

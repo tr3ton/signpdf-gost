@@ -2,6 +2,7 @@ using System.Formats.Asn1;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
@@ -11,6 +12,7 @@ internal static class MchdInspection
 {
     private static readonly XNamespace Common = "urn://x-artefacts/EMCHD_1";
     private const string SchemaHash = "C8B9A4547074AE9D2C43AD24C81BD1FF7FE82AFA419D3F7DE951EC9D702C8780";
+    private const string TaxSchemaHash = "4EC1AF0EB0114A61BAEA374F5B6E212991805B803475D65220C587AD64FF21D1";
 
     internal static string Inspect(string documentPath, string signaturePath, string schemaPath, string[] options)
     {
@@ -36,21 +38,28 @@ internal static class MchdInspection
         byte[] source = ReadBounded(documentPath, 8 * 1024 * 1024);
         byte[] signature = ReadBounded(signaturePath, 4 * 1024 * 1024);
         byte[] schema = ReadBounded(schemaPath, 8 * 1024 * 1024);
-        if (Convert.ToHexString(SHA256.HashData(schema)) != SchemaHash)
-            throw new InvalidDataException("Expected the pinned official EMCHD_1 schema.");
+        bool isTax = Convert.ToHexString(SHA256.HashData(schema)) switch
+        {
+            SchemaHash => false,
+            TaxSchemaHash => true,
+            _ => throw new InvalidDataException("Expected the pinned official EMCHD_1 or FNS 5.03 schema.")
+        };
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
         XDocument document;
         using (var reader = SafeXml(source))
             document = XDocument.Load(reader);
         var validation = new XmlSchemaSet { XmlResolver = null };
         using (var reader = SafeXml(schema))
-            validation.Add(Common.NamespaceName, reader);
+            validation.Add(isTax ? null : Common.NamespaceName, reader);
 
         bool conforms = true;
         document.Validate(validation, (_, _) => conforms = false);
-        var current = conforms ? document.Root?.Element(Common + "Документ")?.Elements().SingleOrDefault() : null;
-        bool isDelegated = current?.Name == Common + "Передов";
-        var details = current?.Element(Common + (isDelegated ? "СвПереДовер" : "СвДов"));
+        var header = conforms ? document.Root?.Element((isTax ? XNamespace.None : Common) + "Документ") : null;
+        var current = isTax ? header?.Element("Довер") ?? header?.Element("Передов") : header?.Elements().SingleOrDefault();
+        bool isDelegated = current?.Name.LocalName == "Передов";
+        var details = isTax ? current?.Element(isDelegated ? "СвДовП" : "СвДов")
+            : current?.Element(Common + (isDelegated ? "СвПереДовер" : "СвДов"));
         var power = current?.Element(Common + "СвПолн");
         var codes = power?.Elements(Common + "МашПолн").Select(item => new
         {
@@ -58,6 +67,13 @@ internal static class MchdInspection
             name = (string?)item.Attribute("НаимПолн"),
             restricted = item.Elements(Common + "ОгрСвПолн").Any()
         }).ToArray();
+        if (isTax)
+            codes = current?.Elements("ПрОблПолн").Select(item => new
+            {
+                code = (string?)item.Value,
+                name = (string?)null,
+                restricted = false
+            }).ToArray();
 
         string signatureIntegrity;
         string? signatureError = null;
@@ -93,11 +109,12 @@ internal static class MchdInspection
                 signatureError = $"Certificate inspection unavailable: 0x{error.HResult:X8}.";
             }
         }
-        string? begin = (string?)details?.Attribute("ДатаВыдДовер");
-        string? end = (string?)details?.Attribute("СрокДейст");
+        string? begin = (string?)details?.Attribute(isTax ? "ДатаНач" : "ДатаВыдДовер");
+        string? end = (string?)details?.Attribute(isTax ? "ДатаОкон" : "СрокДейст");
+        string dateFormat = isTax ? "dd.MM.yyyy" : "yyyy-MM-dd";
         string duration = "unavailable";
-        if (DateOnly.TryParseExact(begin, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var from)
-            && DateOnly.TryParseExact(end, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var to))
+        if (DateOnly.TryParseExact(begin, dateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var from)
+            && DateOnly.TryParseExact(end, dateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var to))
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             duration = from > to ? "inconsistent"
@@ -106,16 +123,23 @@ internal static class MchdInspection
         }
 
         string requestedPower = powerCode is null ? "not_requested"
+            : !conforms ? "unavailable"
             : codes?.Any(entry => entry.code == powerCode && entry.restricted) == true ? "declared_with_restrictions"
             : codes?.Any(entry => entry.code == powerCode) == true ? "declared" : "not_found_in_codes";
+        var holders = isTax
+            ? current?.Elements("СвУпПред").Where(item => item.Element("СвОрг") is null)
+                .SelectMany(item => item.Elements("СведФизЛ"))
+            : current?.Elements(Common + (isDelegated ? "СвПолучПолн" : "СвУпПред"))
+                .Select(item => item.Element(Common + "Пред")?.Element(Common + "СведФизЛ")).OfType<XElement>();
         string representativeMatch = representativePath is null ? "not_requested"
-            : CompareRepresentative(current, isDelegated, representativePath);
+            : CompareRepresentative(holders?.ToArray(), representativePath);
         return JsonSerializer.Serialize(new
         {
-            format = "EMCHD_1",
+            format = isTax ? "FNS_5.03" : "EMCHD_1",
             schema_valid = conforms,
-            registration_id = (string?)details?.Attribute("НомДовер"),
-            issued = begin,
+            registration_id = isTax ? (string?)header?.Attribute("РегНомДовер") : (string?)details?.Attribute("НомДовер"),
+            issued = isTax ? null : begin,
+            effective_from = isTax ? begin : null,
             expires = end,
             duration,
             document_type = isDelegated ? "delegation" : "power_of_attorney",
@@ -134,7 +158,7 @@ internal static class MchdInspection
         });
     }
 
-    private static string CompareRepresentative(XElement? document, bool delegated, string certificatePath)
+    private static string CompareRepresentative(XElement[]? holders, string certificatePath)
     {
         using var certificate = X509CertificateLoader.LoadCertificate(ReadBounded(certificatePath, 1024 * 1024));
         string? inn = SubjectIdentifier(certificate, "1.2.643.3.131.1.1", 12);
@@ -142,8 +166,6 @@ internal static class MchdInspection
         if (inn is null && snils is null)
             return "certificate_identifiers_missing";
 
-        var holders = document?.Elements(Common + (delegated ? "СвПолучПолн" : "СвУпПред"))
-            .Select(item => item.Element(Common + "Пред")?.Element(Common + "СведФизЛ")).OfType<XElement>().ToArray();
         if (holders is not { Length: > 0 })
             return "unsupported_representative";
         foreach (var holder in holders)

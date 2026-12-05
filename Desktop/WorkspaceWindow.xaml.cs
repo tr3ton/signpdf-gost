@@ -382,7 +382,7 @@ public partial class WorkspaceWindow : Window
         if (xml is null) return;
         string? signature = Pick("Выберите отсоединённую подпись МЧД", "Подпись (*.sig;*.p7s;*.sgn)|*.sig;*.p7s;*.sgn");
         if (signature is null) return;
-        string? schema = Pick("Выберите официальную XSD-схему EMCHD_1", "Схема (*.xsd)|*.xsd");
+        string? schema = Pick("Выберите официальную XSD-схему МЧД формата 003 или 5.03", "Схема (*.xsd)|*.xsd");
         if (schema is null) return;
         var output = new SaveFileDialog { Filter = "Комплект ZIP (*.zip)|*.zip", FileName = "SignPDF-МЧД.zip" };
         if (output.ShowDialog(this) is not true)

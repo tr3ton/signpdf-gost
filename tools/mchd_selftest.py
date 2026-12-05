@@ -38,11 +38,31 @@ def sample_xml():
 """.encode()
 
 
+def tax_xml():
+    return """<?xml version="1.0" encoding="windows-1251"?>
+<Файл ИдФайл="synthetic-example" ВерсПрог="SignPDF" ВерсФорм="5.03">
+ <Документ КНД="1110310" РегНомДовер="11111111-2222-4333-8444-555555555555" КодНО="9900">
+  <Довер>
+   <СвДов ДатаНач="01.01.2025" ДатаОкон="31.12.2035" ПрПередов="2"/>
+   <СвДоверит><НПФЛ СНИЛС="000-000-000 01"><УдЛичн КодВидДок="21" СерНомДок="00 00 000001" ДатаДок="01.01.2020"/></НПФЛ></СвДоверит>
+   <СвУпПред><СведФизЛ ИННФЛ="990000000001" СНИЛС="000-000-000 02">
+    <ФИО Фамилия="Тестовый" Имя="Представитель"/>
+    <УдЛичн КодВидДок="21" СерНомДок="00 00 000002" ДатаДок="01.01.2020"/>
+   </СведФизЛ></СвУпПред>
+   <ПрОблПолн>01</ПрОблПолн>
+  </Довер>
+  <Подписант Фамилия="Тестовый" Имя="Доверитель"/>
+ </Документ>
+</Файл>
+""".encode("cp1251")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--schema", required=True, type=Path)
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", required=True, type=Path)
+    parser.add_argument("--tax", action="store_true", help="Test the FNS 5.03 schema and CP1251 XML.")
     args = parser.parse_args()
     command = backend_command(args.dotnet, args.assembly)
     with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +70,7 @@ def main():
         xml = root / "synthetic.xml"
         signature = root / "synthetic.sig"
         certificate = root / "representative.cer"
-        xml_bytes = sample_xml()
+        xml_bytes = tax_xml() if args.tax else sample_xml()
         xml.write_bytes(xml_bytes)
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(timezone.utc)
@@ -65,12 +85,17 @@ def main():
                               .sign(serialization.Encoding.DER, [pkcs7.PKCS7Options.Binary,
                                                                 pkcs7.PKCS7Options.DetachedSignature]))
         inspect = [*command, "inspect-mchd", str(xml), str(signature), str(args.schema),
-                   "--representative-cert", str(certificate), "--power", "SYNTHETIC-DEMO"]
+                   "--representative-cert", str(certificate), "--power", "01" if args.tax else "SYNTHETIC-DEMO"]
         result = json.loads(subprocess.check_output(inspect))
         assert result["schema_valid"] and result["signature_integrity"] == "verified", result
         assert result["representative_match"] == "identifier_matches", result
         assert result["requested_power"] == "declared"
         assert result["authority_status"] == "not_established"
+        if args.tax:
+            assert result["format"] == "FNS_5.03"
+            assert result["registration_id"] == "11111111-2222-4333-8444-555555555555"
+            assert result["issued"] is None and result["effective_from"] == "01.01.2025"
+            assert result["expires"] == "31.12.2035"
 
         pdf = root / "signed.pdf"
         sign_pdf(fixture(True), pdf, "Document", False, args.dotnet, args.assembly)
@@ -85,7 +110,8 @@ def main():
         assert result["schema_valid"] and result["signature_integrity"] == "invalid", result
         xml.write_bytes(b'<!DOCTYPE test SYSTEM "file:///C:/test"><test/>')
         assert subprocess.run(inspect, capture_output=True).returncode == 1
-    print("PASS: official EMCHD_1 schema, detached RSA, certificate identifier, package integrity and XML rejection.")
+    profile = "FNS 5.03" if args.tax else "EMCHD_1"
+    print(f"PASS: official {profile} schema, detached RSA, certificate identifier, package integrity and XML rejection.")
 
 
 if __name__ == "__main__":
