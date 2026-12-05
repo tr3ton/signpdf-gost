@@ -10,7 +10,7 @@ import json
 import logging
 from pathlib import Path
 
-from asn1crypto import crl, keys, x509
+from asn1crypto import crl, keys, ocsp, x509
 from cryptography import x509 as crypto
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -145,6 +145,40 @@ def check_gost_crl(dotnet, assembly, original):
     print("PASS: installed CSP verified GOST-512 certificate and CRL signatures and rejected a corrupt CRL.")
 
 
+def check_gost_ocsp(dotnet, assembly, original):
+    sample = Path(__file__).with_name("fixtures") / "gost512-ocsp.json"
+    parts = {name: base64.b64decode(value) for name, value in json.loads(sample.read_text()).items()}
+    root = x509.Certificate.load(parts["issuer"])
+    leaf = x509.Certificate.load(parts["leaf"])
+    time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    signature_validator = CspSignatureValidator(dotnet, assembly)
+    good = parts["good"]
+    response = ocsp.OCSPResponse.load(good)
+    basic = response["response_bytes"]["response"].parsed
+    valid_signature = basic["signature"].native
+    basic["signature"] = valid_signature[:-1] + bytes([valid_signature[-1] ^ 1])
+    response["response_bytes"]["response"] = basic
+    corrupt = response.dump()
+    assert corrupt != good
+    cases = (
+        (good, time, "good_at_timestamp"),
+        (parts["revoked"], time, "revoked"),
+        (parts["unknown"], time, "not_established"),
+        (parts["different_certificate"], time, "not_established"),
+        (corrupt, time, "not_established"),
+        (good, time + timedelta(days=2), "not_established"),
+    )
+    for encoded, check_time, expected in cases:
+        writer = IncrementalPdfFileWriter(io.BytesIO(original))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, ocsps=[ocsp.OCSPResponse.load(encoded)])
+        output = io.BytesIO()
+        writer.write(output)
+        store = DocumentSecurityStore.read_dss(PdfFileReader(io.BytesIO(output.getvalue())))
+        result = check_archived_revocation(leaf, [], check_time, [root], store, signature_validator=signature_validator)
+        assert result == expected, (expected, result)
+    print("PASS: installed CSP verified archived OCSP signed with GOST-512.")
+
+
 def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
@@ -195,6 +229,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
         original = gzip.decompress(base64.b64decode(sample.read_bytes()))
         check_gost_crl(dotnet, assembly, original)
+        check_gost_ocsp(dotnet, assembly, original)
         writer = IncrementalPdfFileWriter(io.BytesIO(original))
         DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[tsa], crls=[revocation])
         timestamped = asyncio.run(PdfTimeStamper(timestamper).async_timestamp_pdf(writer, "sha256")).getvalue()
