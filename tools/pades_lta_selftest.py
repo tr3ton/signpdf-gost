@@ -12,7 +12,7 @@ from pathlib import Path
 from asn1crypto import crl, keys, x509
 from cryptography import x509 as crypto
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -23,7 +23,7 @@ from pyhanko.sign.validation.dss import DocumentSecurityStore
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
-from pades_lta import inspect_lta, inspect_signer_at
+from pades_lta import check_archived_revocation, inspect_lta, inspect_signer_at
 from pdf_workbench import inspect_signatures
 from stage2_selftest import fixture
 
@@ -83,6 +83,47 @@ def check_dss_intermediate(dotnet, assembly):
     print("PASS: Windows historical chain uses the embedded DSS intermediate with an explicit root.")
 
 
+def check_archived_crl():
+    time = datetime.now(timezone.utc) - timedelta(days=7)
+    issuer_name = subject("Synthetic archival CRL issuer")
+    issuer_key = key()
+    root = make_certificate(issuer_name, issuer_key, issuer_name, issuer_key, time, ca=True)
+    original = gzip.decompress(base64.b64decode(
+        (Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64").read_bytes()
+    ))
+    gost_certificate = PdfFileReader(io.BytesIO(original)).embedded_signatures[0].signer_cert
+    rsa_template = make_certificate(subject("Synthetic archived GOST signer"), key(), issuer_name, issuer_key, time)
+    tbs = rsa_template["tbs_certificate"]
+    tbs["subject_public_key_info"] = gost_certificate["tbs_certificate"]["subject_public_key_info"]
+    leaf = x509.Certificate({
+        "tbs_certificate": tbs, "signature_algorithm": rsa_template["signature_algorithm"],
+        "signature_value": issuer_key.sign(tbs.dump(), padding.PKCS1v15(), hashes.SHA256()),
+    })
+    builder = (crypto.CertificateRevocationListBuilder().issuer_name(issuer_name)
+               .last_update(time - timedelta(days=1)).next_update(time + timedelta(days=1))
+               .add_extension(crypto.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False))
+    entry = (crypto.RevokedCertificateBuilder().serial_number(leaf.serial_number)
+             .revocation_date(time - timedelta(hours=4)).build())
+    scenarios = [
+        (builder, issuer_key, time, "good_at_timestamp"),
+        (builder.add_revoked_certificate(entry), issuer_key, time, "revoked"),
+        (builder, key(), time, "not_established"),
+        (builder, issuer_key, time + timedelta(days=2), "not_established"),
+    ]
+    for template, signer_key, check_time, expected in scenarios:
+        revocation = crl.CertificateList.load(template.sign(signer_key, hashes.SHA256()).public_bytes(
+            serialization.Encoding.DER
+        ))
+        writer = IncrementalPdfFileWriter(io.BytesIO(original))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, crls=[revocation])
+        output = io.BytesIO()
+        writer.write(output)
+        store = DocumentSecurityStore.read_dss(PdfFileReader(io.BytesIO(output.getvalue())))
+        result = check_archived_revocation(leaf, [], check_time, [root], store)
+        assert result == expected, (expected, result)
+    print("PASS: historical DSS CRL for a GOST public key under an RSA issuer.")
+
+
 def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
@@ -128,6 +169,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         _, modified_timestamp = inspect_signatures(PdfFileReader(io.BytesIO(changed)),
                                                    dotnet, assembly)
         assert modified_timestamp["document_timestamp"]["signature"] == "unverified", modified_timestamp
+    check_archived_crl()
     if check_csp:
         sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
         original = gzip.decompress(base64.b64decode(sample.read_bytes()))
@@ -144,6 +186,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         assert historical["result"] == "checked" and historical["time"] == timestamp["time"], report
         assert historical["within_certificate_validity"] is True and historical["chain_trusted"] is False, report
         assert historical["revocation_using_windows_cache"] == "unavailable", report
+        assert historical["revocation_using_embedded_evidence"] == "not_established", report
         signer_certificate = PdfFileReader(io.BytesIO(original)).embedded_signatures[0].signer_cert
         pinned, = inspect_lta(timestamped, [root, signer_certificate], dotnet=dotnet, assembly=assembly)
         assert pinned["signer_at_trusted_document_timestamp"]["chain_trusted"] is True, pinned

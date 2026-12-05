@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from asn1crypto import pem, x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.validation import validate_pdf_timestamp
 from pyhanko.sign.validation.ades import ades_lta_validation
@@ -19,7 +20,10 @@ from pyhanko.sign.validation.policy_decl import (
     RevocationInfoGatheringSpec, SignatureValidationSpec,
 )
 from pyhanko.sign.validation.errors import SignatureValidationError
+from pyhanko.sign.general import extract_certificate_info
+from pyhanko_certvalidator import CertificateValidator
 from pyhanko_certvalidator.context import CertValidationPolicySpec
+from pyhanko_certvalidator.errors import PathError, RevokedError, ValidationError
 from pyhanko_certvalidator.policy_decl import CertRevTrustPolicy, REQUIRE_REVINFO
 from pyhanko_certvalidator.registry import SimpleTrustManager
 
@@ -72,14 +76,35 @@ def inspect_signer_at(signature, time, roots, dss, dotnet, assembly):
     if process.returncode:
         return {"result": "unavailable", "time": time}
     signer, = json.loads(process.stdout)
+    certificate_info = extract_certificate_info(signature.signed_data)
     return {
         "result": "checked",
         "time": time,
         "within_certificate_validity": signer["currently_valid"],
         "chain_trusted": signer["chain_trusted"],
         "revocation_using_windows_cache": signer["revocation"],
+        "revocation_using_embedded_evidence": check_archived_revocation(
+            certificate_info.signer_cert, certificate_info.other_certs, datetime.fromisoformat(time), roots, dss
+        ),
         "chain_flags": signer["chain_flags"],
     }
+
+
+def check_archived_revocation(certificate, intermediates, time, roots, dss):
+    if not (dss.crls or dss.ocsps):
+        return "not_established"
+    try:
+        context = dss.as_validation_context(dict(
+            trust_roots=roots, other_certs=list(intermediates), moment=time,
+            allow_fetching=False, revocation_mode="require",
+        ))
+        validator = CertificateValidator(certificate, validation_context=context)
+        path = asyncio.run(validator.async_validate_path())
+    except RevokedError:
+        return "revoked"
+    except (PathError, ValidationError, ValueError, NotImplementedError, UnsupportedAlgorithm):
+        return "not_established"
+    return "good_at_timestamp" if path.pkix_len else "not_established"
 
 
 def inspect_lta(source, roots, *, dotnet=None, assembly=None):
