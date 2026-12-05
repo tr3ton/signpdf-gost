@@ -1,3 +1,5 @@
+using System.Formats.Asn1;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
@@ -5,6 +7,16 @@ using System.Text.Json;
 
 internal static class CertificateInspection
 {
+    [DllImport("crypt32.dll", SetLastError = true)]
+    private static extern bool CryptVerifyTimeStampSignature(byte[] token, uint tokenSize,
+        byte[] data, uint dataSize, nint additionalStore, out nint context, out nint signer, nint store);
+
+    [DllImport("crypt32.dll")]
+    private static extern void CryptMemFree(nint memory);
+
+    [DllImport("crypt32.dll")]
+    private static extern bool CertFreeCertificateContext(nint certificate);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
@@ -111,7 +123,7 @@ internal static class CertificateInspection
         try
         {
             if (!Rfc3161TimestampToken.TryDecode(bytes, out var token, out int consumed) || consumed != bytes.Length)
-                return new TimestampReport(null, null, "malformed", null, "unavailable");
+                return InspectGostTimestamp(bytes, stampedData, extra, roots, now);
             DateTimeOffset time = token.TokenInfo.Timestamp;
             if (time > now)
                 return new TimestampReport(time, null, "future", null, "unavailable");
@@ -140,10 +152,112 @@ internal static class CertificateInspection
                 }
             }
         }
-        catch (Exception error) when (error is CryptographicException or NotSupportedException)
+        catch (Exception error) when (error is CryptographicException or NotSupportedException or AsnContentException)
         {
             return new TimestampReport(null, null, "unavailable", null, "unavailable");
         }
+    }
+
+    private static TimestampReport InspectGostTimestamp(byte[] bytes, byte[] stampedData,
+        X509Certificate2Collection extra, X509Certificate2Collection roots, DateTimeOffset now)
+    {
+        var envelope = new AsnReader(bytes, AsnEncodingRules.BER);
+        envelope.ReadEncodedValue();
+        envelope.ThrowIfNotEmpty();
+        var cms = new SignedCms();
+        cms.Decode(bytes);
+        if (cms.ContentInfo.ContentType.Value != "1.2.840.113549.1.9.16.1.4" || cms.SignerInfos.Count != 1
+            || cms.SignerInfos[0].DigestAlgorithm.Value is not (WindowsCrypto.Gost256Digest or WindowsCrypto.Gost512Digest)
+            || !Rfc3161TimestampTokenInfo.TryDecode(cms.ContentInfo.Content, out var info, out int consumed)
+            || consumed != cms.ContentInfo.Content.Length || info.Version != 1)
+            return new TimestampReport(null, null, "malformed", null, "unavailable");
+        DateTimeOffset time = info.Timestamp;
+        if (time > now)
+            return new TimestampReport(time, null, "future", null, "unavailable");
+        if (stampedData.Length == 0)
+            return new TimestampReport(time, null, "unverified", null, "unavailable");
+
+        bool verified = CryptVerifyTimeStampSignature(bytes, (uint)bytes.Length, stampedData,
+            (uint)stampedData.Length, 0, out nint context, out nint signer, 0);
+        try
+        {
+            if (!verified || signer == 0)
+                return new TimestampReport(time, null, "unverified", null, "unavailable");
+            using var tsa = new X509Certificate2(signer);
+            var purpose = tsa.Extensions.OfType<X509EnhancedKeyUsageExtension>().ToArray();
+            if (purpose.Length != 1 || !purpose[0].Critical || purpose[0].EnhancedKeyUsages.Count != 1
+                || purpose[0].EnhancedKeyUsages[0].Value != "1.3.6.1.5.5.7.3.8"
+                || time.UtcDateTime < tsa.NotBefore.ToUniversalTime() || time.UtcDateTime > tsa.NotAfter.ToUniversalTime()
+                || !TimestampCertificateMatches(cms.SignerInfos[0], tsa))
+                return new TimestampReport(time, null, "unverified", null, "unavailable");
+            var tokenCertificates = cms.Certificates;
+            try
+            {
+                var certificates = new X509Certificate2Collection(tokenCertificates);
+                certificates.AddRange(extra);
+                var chain = InspectChain(tsa, certificates, roots, time, timestamp: true);
+                return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation);
+            }
+            finally
+            {
+                foreach (var certificate in tokenCertificates)
+                    certificate.Dispose();
+            }
+        }
+        finally
+        {
+            if (signer != 0)
+                CertFreeCertificateContext(signer);
+            if (context != 0)
+                CryptMemFree(context);
+        }
+    }
+
+    private static bool TimestampCertificateMatches(SignerInfo signer, X509Certificate2 certificate)
+    {
+        var attributes = signer.SignedAttributes.Cast<CryptographicAttributeObject>()
+            .Where(attribute => attribute.Oid.Value == WindowsCrypto.SigningCertificateV2Oid)
+            .ToArray();
+        if (attributes.Length != 1 || attributes[0].Values.Count != 1)
+            return false;
+        var encoded = new AsnReader(attributes[0].Values[0].RawData, AsnEncodingRules.DER);
+        var binding = encoded.ReadSequence();
+        encoded.ThrowIfNotEmpty();
+        var certId = binding.ReadSequence().ReadSequence();
+        string algorithm = "2.16.840.1.101.3.4.2.1";
+        if (certId.PeekTag().HasSameClassAndValue(Asn1Tag.Sequence))
+        {
+            var identifier = certId.ReadSequence();
+            algorithm = identifier.ReadObjectIdentifier();
+            if (identifier.HasData)
+                identifier.ReadNull();
+            identifier.ThrowIfNotEmpty();
+        }
+        byte[] expected = algorithm switch
+        {
+            "2.16.840.1.101.3.4.2.1" => SHA256.HashData(certificate.RawData),
+            WindowsCrypto.Gost256Digest or WindowsCrypto.Gost512Digest =>
+                WindowsCrypto.GostHashData(certificate.RawData, algorithm),
+            _ => []
+        };
+        if (expected.Length == 0 || !CryptographicOperations.FixedTimeEquals(certId.ReadOctetString(), expected))
+            return false;
+        if (certId.HasData)
+        {
+            var issuerSerial = certId.ReadSequence();
+            var issuer = issuerSerial.ReadSequence();
+            var directoryName = issuer.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 4));
+            if (!directoryName.ReadEncodedValue().Span.SequenceEqual(certificate.IssuerName.RawData))
+                return false;
+            directoryName.ThrowIfNotEmpty();
+            issuer.ThrowIfNotEmpty();
+            var serial = new System.Numerics.BigInteger(certificate.GetSerialNumber(), isUnsigned: true);
+            if (issuerSerial.ReadInteger() != serial)
+                return false;
+            issuerSerial.ThrowIfNotEmpty();
+        }
+        certId.ThrowIfNotEmpty();
+        return true;
     }
 
     private sealed record ChainReport(bool Trusted, string Revocation, string[] Flags, string[] Subjects);
