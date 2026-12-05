@@ -21,7 +21,7 @@ from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.pdf_utils.layout import AxisAlignment, Margins, SimpleBoxLayoutRule
 from pyhanko.sign.diff_analysis import DEFAULT_DIFF_POLICY
-from pyhanko.sign.fields import FieldMDPSpec, MDPPerm, SigFieldSpec, SigSeedSubFilter, enumerate_sig_fields
+from pyhanko.sign.fields import FieldMDPSpec, MDPPerm, SigFieldSpec, SigSeedSubFilter, SigSeedValFlags, enumerate_sig_fields
 from pyhanko.sign.general import extract_certificate_info
 from pyhanko.sign.signers.cms_embedder import PdfCMSEmbedder, SigAppearanceSetup, SigIOSetup, SigMDPSetup, SigObjSetup
 from pyhanko.sign.signers.pdf_byterange import SignatureObject
@@ -249,7 +249,33 @@ def check_document_permissions(reader, field, existing):
     if permission_reference is not None and not certification_found:
         raise ValueError("The referenced certification signature could not be established.")
 
-def prepare_pdf(source, field, existing, page, box, viewport_box, font, certificate, stamp, pades):
+def check_seed_values(seed, subfilter, gost):
+    if (not isinstance(seed, generic.DictionaryObject)
+            or set(seed) - {"/Type", "/Ff", "/SubFilter", "/DigestMethod"}
+            or seed.get("/Type", "/SV") != "/SV"):
+        raise ValueError("Unsupported signature seed requirements.")
+    subfilter_flag = SigSeedValFlags.SUBFILTER.value
+    digest_flag = SigSeedValFlags.DIGEST_METHOD.value
+    flags = seed["/Ff"] if "/Ff" in seed else 0
+    if not isinstance(flags, int) or flags & ~(subfilter_flag | digest_flag):
+        raise ValueError("Unsupported mandatory signature seed requirements.")
+    for key, flag in (("/SubFilter", subfilter_flag), ("/DigestMethod", digest_flag)):
+        if key not in seed and not flags & flag:
+            continue
+        values = seed[key] if key in seed else None
+        if not isinstance(values, generic.ArrayObject) or not all(isinstance(value, generic.NameObject) for value in values):
+            raise ValueError(f"Invalid signature seed list {key}.")
+        if not flags & flag:
+            continue
+        if key == "/SubFilter":
+            supported = (SigSeedSubFilter.ADOBE_PKCS7_DETACHED.value, SigSeedSubFilter.PADES.value)
+            if next((value for value in values if value in supported), None) != subfilter.value:
+                raise ValueError("The signature field requires a different signature format.")
+        elif gost or "/SHA256" not in values:
+            raise ValueError("The signature field does not permit the selected digest algorithm.")
+
+
+def prepare_pdf(source, field, existing, page, box, viewport_box, font, certificate, stamp, pades, gost):
     writer = IncrementalPdfFileWriter(io.BytesIO(source), strict=True)
     if writer.prev.security_handler is not None:
         raise ValueError("Encrypted PDFs are outside the signing prototype.")
@@ -275,6 +301,9 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
     )
     field_ref = next(embedder)
     selected = field_ref.get_object()
+    subfilter = SigSeedSubFilter.PADES if pades else SigSeedSubFilter.ADOBE_PKCS7_DETACHED
+    if "/SV" in selected:
+        check_seed_values(selected["/SV"], subfilter, gost)
     mdp_setup = None
     if "/Lock" in selected:
         lock = selected["/Lock"]
@@ -290,11 +319,11 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
         if id(selected) in seen:
             raise ValueError("Cycle in signature field parents.")
         seen.add(id(selected))
-        if "/SV" in selected or (len(seen) > 1 and "/Lock" in selected):
-            raise ValueError("Signature seed constraints or inherited field locks require separate policy checks.")
+        if len(seen) > 1 and ("/Lock" in selected or "/SV" in selected):
+            raise ValueError("Inherited field locks or seed values require separate policy checks.")
         selected = selected["/Parent"] if "/Parent" in selected else None
     embedder.send(SigObjSetup(SignatureObject(
-        subfilter=SigSeedSubFilter.PADES if pades else SigSeedSubFilter.ADOBE_PKCS7_DETACHED,
+        subfilter=subfilter,
         timestamp=datetime.now().astimezone() if pades else None,
         bytes_reserved=65536,
     ), mdp_setup=mdp_setup, appearance_setup=appearance))
@@ -564,7 +593,7 @@ def sign_pdf(source, output, field, existing, dotnet, assembly, *,
 
     certificate = describe_test_certificate(dotnet, assembly, gost_thumbprint) if gost else None
     embedder, prepared, stream = prepare_pdf(source, field, existing, page, box, viewport_box, font,
-                                             certificate, stamp or {}, pades)
+                                             certificate, stamp or {}, pades, gost)
     with stream:
         placeholder = stream.getvalue()
         signed_bytes = (

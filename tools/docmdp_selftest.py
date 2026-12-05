@@ -5,10 +5,14 @@ from datetime import datetime, timezone
 import io
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
+from pyhanko.pdf_utils import generic
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
-from pyhanko.sign.fields import FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec, append_signature_field
+from pyhanko.sign.fields import (
+    FieldMDPAction, FieldMDPSpec, MDPPerm, SigFieldSpec, append_signature_field, enumerate_sig_fields,
+)
 from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
@@ -113,6 +117,42 @@ def check_own_field_lock(dotnet, assembly):
         assert all(report["cryptographically_valid"] and report["docmdp_ok"] for report in reports)
 
 
+def check_seed_requirements(dotnet, assembly):
+    for subfilter, digest, error in (
+        ("/adbe.pkcs7.detached", "/SHA256", None),
+        ("/ETSI.CAdES.detached", "/SHA256", "different signature format"),
+        ("/adbe.pkcs7.detached", "/SHA512", "selected digest algorithm"),
+    ):
+        writer = IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
+        _, _, reference = next(enumerate_sig_fields(writer, with_name="Existing"))
+        name = generic.pdf_name
+        reference.get_object()[name("/SV")] = generic.DictionaryObject({
+            name("/Type"): name("/SV"),
+            name("/Ff"): generic.NumberObject(66),
+            name("/SubFilter"): generic.ArrayObject([name(subfilter)]),
+            name("/DigestMethod"): generic.ArrayObject([name(digest)]),
+        })
+        writer.mark_update(reference)
+        stream = io.BytesIO()
+        writer.write(stream)
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "signed.pdf"
+            args = (stream.getvalue(), output, "Existing", True, dotnet, assembly)
+            if error is None:
+                report, = sign_pdf(*args)
+                assert report["cryptographically_valid"] and report["coverage"] == "ENTIRE_FILE"
+            else:
+                with patch("pdf_workbench.subprocess.run") as backend:
+                    try:
+                        sign_pdf(*args)
+                    except ValueError as rejected:
+                        assert error in str(rejected), rejected
+                    else:
+                        raise AssertionError("A mandatory seed value was ignored.")
+                    backend.assert_not_called()
+                assert not output.exists()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dotnet", default="dotnet")
@@ -121,4 +161,5 @@ if __name__ == "__main__":
     check_docmdp(args.dotnet, args.assembly)
     check_fieldmdp(args.dotnet, args.assembly)
     check_own_field_lock(args.dotnet, args.assembly)
-    print("PASS: DocMDP and FieldMDP permit signing only in authorised existing fields.")
+    check_seed_requirements(args.dotnet, args.assembly)
+    print("PASS: existing fields respect DocMDP, FieldMDP, and supported mandatory seed values.")
