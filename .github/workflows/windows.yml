@@ -41,6 +41,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/docmdp_selftest.py --assembly bin/Release/net10.0/SignPdfGost.dll
           exit $LASTEXITCODE
+      - name: Verify powers of attorney against official schemas
+        shell: pwsh
+        run: ./packaging/test-mchd.ps1
       - name: Package Windows builds
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
