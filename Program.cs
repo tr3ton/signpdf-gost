@@ -100,10 +100,15 @@ try
         case ["inspect-cms-certificates", var cmsPath]:
             Console.WriteLine(CertificateInspection.InspectCms(File.ReadAllBytes(cmsPath)));
             break;
-        case ["inspect-cms-certificates-at", var cmsPath, var verificationTime, .. var trustRoots]:
+        case ["inspect-cms-certificates-at", var cmsPath, var verificationTime, .. var certificatePaths]:
+        {
             var instant = DateTimeOffset.Parse(verificationTime, CultureInfo.InvariantCulture);
-            Console.WriteLine(CertificateInspection.InspectCmsAt(File.ReadAllBytes(cmsPath), instant, trustRoots));
+            int separator = Array.IndexOf(certificatePaths, "--intermediates");
+            string[] trustRoots = separator < 0 ? certificatePaths : certificatePaths[..separator];
+            string[] intermediates = separator < 0 ? [] : certificatePaths[(separator + 1)..];
+            Console.WriteLine(CertificateInspection.InspectCmsAt(File.ReadAllBytes(cmsPath), instant, trustRoots, intermediates));
             break;
+        }
         case ["inspect-document-timestamp", var stampedData, var tokenPath]:
             Console.WriteLine(CertificateInspection.InspectDocumentTimestamp(
                 File.ReadAllBytes(stampedData), File.ReadAllBytes(tokenPath)));

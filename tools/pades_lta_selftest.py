@@ -23,7 +23,7 @@ from pyhanko.sign.validation.dss import DocumentSecurityStore
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
-from pades_lta import inspect_lta
+from pades_lta import inspect_lta, inspect_signer_at
 from pdf_workbench import inspect_signatures
 from stage2_selftest import fixture
 
@@ -36,11 +36,11 @@ def key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def make_certificate(name, owner, authority, authority_key, now, ca=False, tsa=False):
+def make_certificate(name, owner, authority, authority_key, now, ca=False, tsa=False, path_length=0):
     request = (crypto.CertificateBuilder().subject_name(name).issuer_name(authority)
                .public_key(owner.public_key()).serial_number(crypto.random_serial_number())
                .not_valid_before(now - timedelta(days=30)).not_valid_after(now + timedelta(days=120))
-               .add_extension(crypto.BasicConstraints(ca=ca, path_length=0 if ca else None), critical=True)
+               .add_extension(crypto.BasicConstraints(ca=ca, path_length=path_length if ca else None), critical=True)
                .add_extension(crypto.SubjectKeyIdentifier.from_public_key(owner.public_key()), critical=False)
                .add_extension(crypto.AuthorityKeyIdentifier.from_issuer_public_key(authority_key.public_key()), critical=False)
                .add_extension(crypto.KeyUsage(digital_signature=not ca, content_commitment=not ca,
@@ -56,6 +56,31 @@ def private_data(owner):
     return keys.PrivateKeyInfo.load(owner.private_bytes(
         serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
     ))
+
+
+def check_dss_intermediate(dotnet, assembly):
+    now = datetime.now(timezone.utc)
+    root_name = subject("Synthetic intermediate test root")
+    issuer_name = subject("Synthetic intermediate available in DSS")
+    root_key, issuer_key, signer_key = key(), key(), key()
+    root = make_certificate(root_name, root_key, root_name, root_key, now, ca=True, path_length=1)
+    issuer = make_certificate(issuer_name, issuer_key, root_name, root_key, now, ca=True)
+    signer_cert = make_certificate(subject("Synthetic signer"), signer_key, issuer_name, issuer_key, now)
+    signer = SimpleSigner(signer_cert, private_data(signer_key), SimpleCertificateStore())
+    signed = PdfSigner(PdfSignatureMetadata(field_name="DssDemo"), signer).sign_pdf(
+        IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
+    ).getvalue()
+    for include_issuer in (False, True):
+        writer = IncrementalPdfFileWriter(io.BytesIO(signed))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[issuer if include_issuer else root])
+        output = io.BytesIO()
+        writer.write(output)
+        reader = PdfFileReader(io.BytesIO(output.getvalue()))
+        signature, = reader.embedded_signatures
+        dss = DocumentSecurityStore.read_dss(reader)
+        result = inspect_signer_at(signature, now.isoformat(), [root], dss, dotnet, assembly)
+        assert result["chain_trusted"] is include_issuer, result
+    print("PASS: Windows historical chain uses the embedded DSS intermediate with an explicit root.")
 
 
 def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
@@ -95,6 +120,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     assert regular["cryptographically_valid"] and regular["coverage"] == "ENTIRE_REVISION"
     assert document_timestamp["coverage"] == "ENTIRE_REVISION", document_timestamp
     if assembly is not None:
+        check_dss_intermediate(dotnet, assembly)
         timestamp = document_timestamp["document_timestamp"]
         assert timestamp["signature"] == "verified" and timestamp["chain_trusted"] is False, timestamp
         changed = bytearray(result)

@@ -44,7 +44,8 @@ internal static class CertificateInspection
         }
     }
 
-    internal static string InspectCmsAt(byte[] encoded, DateTimeOffset time, IEnumerable<string> rootPaths)
+    internal static string InspectCmsAt(byte[] encoded, DateTimeOffset time,
+        IEnumerable<string> rootPaths, IEnumerable<string> intermediatePaths)
     {
         var cms = new SignedCms();
         cms.Decode(encoded);
@@ -56,6 +57,8 @@ internal static class CertificateInspection
                 roots.Add(X509CertificateLoader.LoadCertificateFromFile(path));
             if (roots.Count == 0)
                 throw new ArgumentException("At least one explicit trust root is required.");
+            foreach (var path in intermediatePaths)
+                extra.Add(X509CertificateLoader.LoadCertificateFromFile(path));
             return SerializeSigners(cms, extra, roots, time);
         }
         finally

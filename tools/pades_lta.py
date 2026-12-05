@@ -50,7 +50,7 @@ def check_timestamp_trust(stamp, native_status, dss, roots):
     return "verified_with_selected_roots"
 
 
-def inspect_signer_at(signature, time, roots, dotnet, assembly):
+def inspect_signer_at(signature, time, roots, dss, dotnet, assembly):
     with tempfile.TemporaryDirectory(prefix="signpdf-historical-chain-") as directory:
         root = Path(directory)
         cms = root / "signature.p7s"
@@ -58,6 +58,11 @@ def inspect_signer_at(signature, time, roots, dotnet, assembly):
         paths = []
         for index, certificate in enumerate(roots):
             path = root / f"root-{index}.cer"
+            path.write_bytes(certificate.dump())
+            paths.append(str(path))
+        paths.append("--intermediates")
+        for index, certificate in enumerate(dss.load_certs()):
+            path = root / f"intermediate-{index}.cer"
             path.write_bytes(certificate.dump())
             paths.append(str(path))
         process = subprocess.run(
@@ -138,7 +143,7 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                 if (signature["cryptographically_valid"] is True and trusted_times
                         and markers and markers["cms_certificate_binding"] is True):
                     entry["signer_at_trusted_document_timestamp"] = inspect_signer_at(
-                        item, min(trusted_times, key=datetime.fromisoformat), roots, dotnet, assembly
+                        item, min(trusted_times, key=datetime.fromisoformat), roots, dss, dotnet, assembly
                     )
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
