@@ -23,7 +23,7 @@ try {
     finally {
         $archive.Dispose()
     }
-    Invoke-WebRequest 'https://www.nalog.gov.ru/html/sites/www.new.nalog.ru/files/about_fts/docs/xsd/ON_DOVEL_1_885_00_05_03_01.xsd' -OutFile $taxSchema -TimeoutSec 30
+    Invoke-WebRequest 'https://data.nalog.ru/html/sites/www.new.nalog.ru/files/about_fts/docs/xsd/ON_DOVEL_1_885_00_05_03_01.xsd' -OutFile $taxSchema -TimeoutSec 30
 
     $test = Join-Path $PSScriptRoot '../tools/mchd_selftest.py'
     $commonArgs = @('--dotnet', $Dotnet, '--assembly', $Assembly)
