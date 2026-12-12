@@ -346,7 +346,12 @@ public partial class BatchWindow : Window
             for (int index = 0; index < items.Length; index++)
                 items[index].SetResult(statuses[index]!.AsObject());
             QueueGrid.Items.Refresh();
-            string termination = results["state"]!.GetValue<string>() == "cancelled" ? "Очередь остановлена." : "Обработка завершена.";
+            string termination = results["state"]!.GetValue<string>() switch
+            {
+                "cancelled" => "Очередь остановлена.",
+                "authentication_failed" => "Очередь остановлена из-за ошибки PIN.",
+                _ => "Обработка завершена."
+            };
             StatusText.Text = $"{termination} Отчёт: {report}";
             return report;
         }

@@ -79,26 +79,31 @@ def main():
         provider_inputs.mkdir()
         for name in ("a.pdf", "b.pdf", "c.pdf"):
             (provider_inputs / name).write_bytes(pdf)
-        provider_output = folder / "provider-output"
-        provider_plan = plan_batch([provider_inputs], provider_output)
-        def sign_with_cancel(*values, **options):
+        def sign_with_provider_response(*values, **options):
             if values[1].name.startswith("a-"):
                 return sign_pdf(*values, **(options | {"gost_thumbprint": None}))
             with patch("pdf_workbench.describe_test_certificate", return_value=None), patch(
-                "pdf_workbench.subprocess.run", return_value=CompletedProcess([], 3, stderr="Cancelled (0x8010006E).")
+                "pdf_workbench.subprocess.run", return_value=CompletedProcess([], exit_code, stderr=message)
             ) as backend:
                 try:
                     return sign_pdf(*values, **options)
                 finally:
                     backend.assert_called_once()
-        provider_report = folder / "provider-cancelled.json"
-        with patch("pdf_batch.sign_pdf", side_effect=sign_with_cancel) as batch_sign:
-            cancelled = run_batch(provider_plan, provider_report, args.dotnet, args.assembly,
-                                  gost_thumbprint="a" * 40)
-        assert batch_sign.call_count == 2
-        assert cancelled["state"] == "cancelled" and json.loads(provider_report.read_bytes()) == cancelled
-        assert [row["status"] for row in cancelled["documents"]] == ["signed", "interrupted", "cancelled"]
-        assert [path.name for path in provider_output.glob("*.pdf")] == ["a-test-signed.pdf"]
+        for exit_code, message, state, status in (
+            (3, "Cancelled (0x8010006E).", "cancelled", "interrupted"),
+            (4, "PIN rejected (0x8010006B).", "authentication_failed", "failed"),
+        ):
+            provider_output = folder / f"provider-output-{exit_code}"
+            provider_plan = plan_batch([provider_inputs], provider_output)
+            provider_report = folder / f"provider-result-{exit_code}.json"
+            with patch("pdf_batch.sign_pdf", side_effect=sign_with_provider_response) as batch_sign:
+                stopped = run_batch(provider_plan, provider_report, args.dotnet, args.assembly,
+                                    gost_thumbprint="a" * 40)
+            assert batch_sign.call_count == 2
+            assert stopped["state"] == state and json.loads(provider_report.read_bytes()) == stopped
+            assert [row["status"] for row in stopped["documents"]] == ["signed", status, "cancelled"]
+            assert stopped["documents"][1]["reason"] == message
+            assert [path.name for path in provider_output.glob("*.pdf")] == ["a-test-signed.pdf"]
     print("PASS: review selection, collisions, changed inputs, nested folders, independent failures, cancellation.")
 
 

@@ -131,6 +131,11 @@ catch (OperationCanceledException error)
     Console.Error.WriteLine(error.Message);
     return 3;
 }
+catch (SigningAuthenticationException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 4;
+}
 catch (Exception error)
 {
     Console.Error.WriteLine(error.Message);

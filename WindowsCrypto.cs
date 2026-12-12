@@ -273,9 +273,19 @@ internal static unsafe class WindowsCrypto
         if (operation == nameof(CryptSignMessage) &&
             error is 1223 or unchecked((int)0x800704C7) or unchecked((int)0x8010006E))
             return new OperationCanceledException($"Signing cancelled by the operator (0x{error:X8}).");
+        if (operation == nameof(CryptSignMessage) &&
+            error is unchecked((int)0x8010006B) or unchecked((int)0x8010006C) or unchecked((int)0x8010006F))
+            return new SigningAuthenticationException(error);
         string diagnostic = operation == nameof(CryptSignMessage) && error == 1627
             ? " Check the CryptoPro CSP license and access to the selected key."
             : "";
         return new CryptographicException($"{operation} failed (0x{error:X8}).{diagnostic}");
     }
 }
+
+internal sealed class SigningAuthenticationException(int error) : Exception(error switch
+{
+    unchecked((int)0x8010006B) => "The provider rejected the PIN (0x8010006B).",
+    unchecked((int)0x8010006C) => "The PIN is blocked (0x8010006C).",
+    _ => "The provider did not receive a PIN (0x8010006F)."
+});

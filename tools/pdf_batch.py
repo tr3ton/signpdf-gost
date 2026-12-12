@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from pdf_workbench import SigningCancelled, read_stamp, save_new, sign_pdf
+from pdf_workbench import SigningAuthenticationError, SigningCancelled, read_stamp, save_new, sign_pdf
 
 
 def canonical(path):
@@ -167,12 +167,17 @@ def run_batch(plan, report, dotnet, assembly, *, cancel_file=None, gost_thumbpri
             item["reason"] = str(error) or "Signing was interrupted by the operator."
             result["state"] = "cancelled"
             break
+        except SigningAuthenticationError as error:
+            item["status"] = "failed"
+            item["reason"] = str(error)
+            result["state"] = "authentication_failed"
+            break
         except Exception as error:
             item["status"] = "failed"
             item["reason"] = str(error) or type(error).__name__
         checkpoint(report, result)
 
-    if result["state"] == "cancelled":
+    if result["state"] in ("cancelled", "authentication_failed"):
         for item in result["documents"]:
             if item["status"] == "pending":
                 item["status"] = "cancelled"
