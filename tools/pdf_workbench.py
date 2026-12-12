@@ -251,14 +251,30 @@ def check_document_permissions(reader, field, existing):
 
 def check_seed_values(seed, subfilter, gost):
     if (not isinstance(seed, generic.DictionaryObject)
-            or set(seed) - {"/Type", "/Ff", "/SubFilter", "/DigestMethod"}
+            or set(seed) - {"/Type", "/Ff", "/SubFilter", "/DigestMethod", "/Reasons", "/MDP"}
             or seed.get("/Type", "/SV") != "/SV"):
         raise ValueError("Unsupported signature seed requirements.")
     subfilter_flag = SigSeedValFlags.SUBFILTER.value
     digest_flag = SigSeedValFlags.DIGEST_METHOD.value
+    reasons_flag = SigSeedValFlags.REASONS.value
     flags = seed["/Ff"] if "/Ff" in seed else 0
-    if not isinstance(flags, int) or flags & ~(subfilter_flag | digest_flag):
+    if not isinstance(flags, int) or flags & ~(subfilter_flag | digest_flag | reasons_flag):
         raise ValueError("Unsupported mandatory signature seed requirements.")
+    if "/MDP" in seed:
+        mdp = seed["/MDP"]
+        if (not isinstance(mdp, generic.DictionaryObject) or set(mdp) - {"/P"}
+                or not isinstance(mdp.get("/P", 0), int)):
+            raise ValueError("Invalid signature seed MDP policy.")
+        if mdp.get("/P", 0) != 0:
+            raise ValueError("The signature field requires a certification signature.")
+    if "/Reasons" in seed:
+        reasons = seed["/Reasons"]
+        if not isinstance(reasons, generic.ArrayObject) or not all(
+            isinstance(reason, generic.TextStringObject) for reason in reasons
+        ):
+            raise ValueError("Invalid signature seed reason list.")
+        if flags & reasons_flag and list(reasons) != ["."]:
+            raise ValueError("The signature field requires an explicit signing reason.")
     for key, flag in (("/SubFilter", subfilter_flag), ("/DigestMethod", digest_flag)):
         if key not in seed and not flags & flag:
             continue

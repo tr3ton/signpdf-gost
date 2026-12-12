@@ -118,20 +118,28 @@ def check_own_field_lock(dotnet, assembly):
 
 
 def check_seed_requirements(dotnet, assembly):
-    for subfilter, digest, error in (
-        ("/adbe.pkcs7.detached", "/SHA256", None),
-        ("/ETSI.CAdES.detached", "/SHA256", "different signature format"),
-        ("/adbe.pkcs7.detached", "/SHA512", "selected digest algorithm"),
+    for subfilter, digest, reasons, certification, error in (
+        ("/adbe.pkcs7.detached", "/SHA256", None, None, None),
+        ("/ETSI.CAdES.detached", "/SHA256", None, None, "different signature format"),
+        ("/adbe.pkcs7.detached", "/SHA512", None, None, "selected digest algorithm"),
+        ("/adbe.pkcs7.detached", "/SHA256", ["."], 0, None),
+        ("/adbe.pkcs7.detached", "/SHA256", ["Подтверждаю"], 0, "explicit signing reason"),
+        ("/adbe.pkcs7.detached", "/SHA256", None, 2, "certification signature"),
     ):
         writer = IncrementalPdfFileWriter(io.BytesIO(fixture(True)))
         _, _, reference = next(enumerate_sig_fields(writer, with_name="Existing"))
         name = generic.pdf_name
-        reference.get_object()[name("/SV")] = generic.DictionaryObject({
+        seed = generic.DictionaryObject({
             name("/Type"): name("/SV"),
-            name("/Ff"): generic.NumberObject(66),
+            name("/Ff"): generic.NumberObject(66 | (8 if reasons is not None else 0)),
             name("/SubFilter"): generic.ArrayObject([name(subfilter)]),
             name("/DigestMethod"): generic.ArrayObject([name(digest)]),
         })
+        if reasons is not None:
+            seed[name("/Reasons")] = generic.ArrayObject([generic.TextStringObject(reason) for reason in reasons])
+        if certification is not None:
+            seed[name("/MDP")] = generic.DictionaryObject({name("/P"): generic.NumberObject(certification)})
+        reference.get_object()[name("/SV")] = writer.add_object(seed)
         writer.mark_update(reference)
         stream = io.BytesIO()
         writer.write(stream)
@@ -141,6 +149,8 @@ def check_seed_requirements(dotnet, assembly):
             if error is None:
                 report, = sign_pdf(*args)
                 assert report["cryptographically_valid"] and report["coverage"] == "ENTIRE_FILE"
+                signature, = PdfFileReader(io.BytesIO(output.read_bytes())).embedded_signatures
+                assert "/Reason" not in signature.sig_object and "/Perms" not in signature.reader.root
             else:
                 with patch("pdf_workbench.subprocess.run") as backend:
                     try:
