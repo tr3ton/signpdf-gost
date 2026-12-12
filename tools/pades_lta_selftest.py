@@ -196,7 +196,18 @@ def check_gost_timestamp(dotnet, assembly):
         assert stamp["tsa_trust"] == expected, report
         assert report["result"] == "algorithm_not_supported_for_lta", report
         if expected == "verified_with_selected_roots":
-            assert report["signer_at_trusted_document_timestamp"]["time"] == stamp["time"], report
+            signer = report["signer_at_trusted_document_timestamp"]
+            assert signer["time"] == stamp["time"] and signer["chain_trusted"] is True, report
+            assert signer["revocation_using_embedded_evidence"] == "good_at_timestamp", report
+    revoked_tsa = gzip.decompress(base64.b64decode(parts["revoked_513_gzip"]))
+    report, = inspect_lta(revoked_tsa, [root], dotnet=dotnet, assembly=assembly)
+    stamp, = report["document_timestamp_integrity"]
+    assert stamp["signature"] == "verified" and stamp["tsa_trust"] == "not_established", report
+    revoked_signer = gzip.decompress(base64.b64decode(parts["revoked_514_gzip"]))
+    report, = inspect_lta(revoked_signer, [root], dotnet=dotnet, assembly=assembly)
+    stamp, = report["document_timestamp_integrity"]
+    assert stamp["tsa_trust"] == "verified_with_selected_roots", report
+    assert report["signer_at_trusted_document_timestamp"]["revocation_using_embedded_evidence"] == "revoked", report
     print("PASS: verified the GOST-512 timestamp and its archived trust chain with installed CSP.")
 
 
