@@ -441,7 +441,9 @@ public partial class WorkspaceWindow : Window
         if (sourcePath is null || sourceHash is null || !ArchiveButton.IsEnabled)
             throw new InvalidOperationException("The archive check is unavailable after opening the fixture.");
         await VerifyArchiveAsync(sourcePath, sourceHash, [rootCertificate]);
-        if (!SignatureReport.Text.Contains("Архивные сведения подтверждены", StringComparison.Ordinal))
+        if (!SignatureReport.Text.Contains("Архивные сведения подтверждены", StringComparison.Ordinal)
+            || !SignatureReport.Text.Contains("На дату метки подписи", StringComparison.Ordinal)
+            || !SignatureReport.Text.Contains("На дату метки документа", StringComparison.Ordinal))
             throw new InvalidOperationException(SignatureReport.Text);
     }
 
@@ -486,8 +488,36 @@ public partial class WorkspaceWindow : Window
                 _ => "Архивные сведения не подтверждены."
             };
             result = $"{archival}\n{result}";
+            result += DescribeHistoricalSigner(entry, "signer_at_trusted_signature_timestamp", "На дату метки подписи");
+            result += DescribeHistoricalSigner(entry, "signer_at_trusted_document_timestamp", "На дату метки документа");
         }
         return $"{entry.GetProperty("field").GetString()}\n{result}";
+    }
+
+    private static string DescribeHistoricalSigner(JsonElement entry, string property, string label)
+    {
+        if (!entry.TryGetProperty(property, out var signer) ||
+            !signer.TryGetProperty("time", out var encodedTime) || !encodedTime.TryGetDateTimeOffset(out var time))
+            return "";
+        var date = time.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", System.Globalization.CultureInfo.InvariantCulture);
+        if (signer.GetProperty("result").GetString() != "checked")
+            return $"\n\n{label} ({date})\nПроверка сертификата недоступна.";
+        string validity = signer.GetProperty("within_certificate_validity").ValueKind switch
+        {
+            JsonValueKind.True => "Дата входит в срок действия сертификата.",
+            JsonValueKind.False => "Дата вне срока действия сертификата.",
+            _ => "Срок действия сертификата не подтверждён."
+        };
+        string chain = signer.GetProperty("chain_trusted").ValueKind == JsonValueKind.True
+            ? "Цепочка подтверждена по выбранным корням."
+            : "Доверие к цепочке не подтверждено.";
+        string revocation = signer.GetProperty("revocation_using_embedded_evidence").GetString() switch
+        {
+            "good_at_timestamp" => "Архивные данные подтверждают отсутствие отзыва на эту дату.",
+            "revoked" => "Архивные данные подтверждают отзыв к этой дате.",
+            _ => "Статус отзыва по архивным данным не подтверждён."
+        };
+        return $"\n\n{label} ({date})\n{validity}\n{chain}\n{revocation}";
     }
 
     private async Task<SignatureInfo[]?> VerifyCurrentAsync()
