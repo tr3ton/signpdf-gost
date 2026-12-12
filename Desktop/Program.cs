@@ -12,6 +12,26 @@ internal static class Program
     {
         var app = new Application();
         var window = new WorkspaceWindow();
+        if (args is ["--archive-smoke", var archivePdf, var rootCertificate])
+        {
+            window.ShowActivated = false;
+            window.ShowInTaskbar = false;
+            window.Opacity = 0;
+            window.Loaded += async (_, _) =>
+            {
+                try
+                {
+                    await window.CheckArchiveAsync(archivePdf, rootCertificate);
+                    app.Shutdown(0);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine(error);
+                    app.Shutdown(1);
+                }
+            };
+            return app.Run(window);
+        }
         if (args is [var mode, var input, var outputPath] && mode is "--smoke" or "--sign-smoke" or "--pades-smoke" or "--existing-field-smoke" or "--tabs-smoke" or "--batch-smoke")
         {
             window.ShowActivated = false;

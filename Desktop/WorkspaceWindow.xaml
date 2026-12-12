@@ -190,6 +190,8 @@
                         <DockPanel Margin="10">
                             <Button x:Name="VerifyButton" DockPanel.Dock="Top" Content="Проверить подписи" Click="VerifyPdf"
                                     Margin="0,0,0,10" IsEnabled="False"/>
+                            <Button x:Name="ArchiveButton" DockPanel.Dock="Top" Content="Проверить архивные сведения…"
+                                    Click="VerifyArchive" Margin="0,0,0,10" IsEnabled="False"/>
                             <Button x:Name="MchdButton" DockPanel.Dock="Bottom" Content="Экспорт комплекта с МЧД…"
                                     Click="ExportMchd" Margin="0,10,0,0" IsEnabled="False"/>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

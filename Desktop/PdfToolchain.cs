@@ -138,6 +138,18 @@ internal sealed record PdfToolchain(string Python, string Workbench, string Dotn
         if (power.Length > 0) { arguments.Add("--power"); arguments.Add(power); }
         return await RunAsync([.. arguments]);
     }
+
+    internal Task<string> InspectArchiveAsync(string pdf, string hash, IEnumerable<string> roots)
+    {
+        var arguments = new List<string>
+        {
+            Path.Combine(Path.GetDirectoryName(Workbench)!, "pades_lta.py"), pdf,
+            "--expected-sha256", hash, "--dotnet", Dotnet, "--assembly", Assembly
+        };
+        foreach (string root in roots)
+            arguments.AddRange(["--trust-root", root]);
+        return RunAsync([.. arguments]);
+    }
     internal static string UpdateConfig => Path.Combine(AppContext.BaseDirectory, "update-config.json");
     internal static string UpdateRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SignPdfGost", "releases");

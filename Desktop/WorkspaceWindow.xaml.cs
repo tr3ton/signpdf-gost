@@ -225,7 +225,7 @@ public partial class WorkspaceWindow : Window
         OpenDocuments.IsEnabled = !busy;
         CloseTab.IsEnabled = !busy && activeDocument is not null;
         PageList.IsEnabled = !busy && document is not null;
-        VerifyButton.IsEnabled = MchdButton.IsEnabled = PageList.IsEnabled;
+        VerifyButton.IsEnabled = ArchiveButton.IsEnabled = MchdButton.IsEnabled = PageList.IsEnabled;
         DocumentTools.IsEnabled = !busy && document is not null;
         ShowMarker.IsEnabled = DocumentTools.IsEnabled;
         StampControls.IsEnabled = DocumentTools.IsEnabled;
@@ -417,6 +417,77 @@ public partial class WorkspaceWindow : Window
     private async void VerifyPdf(object sender, RoutedEventArgs args)
     {
         await VerifyCurrentAsync();
+    }
+
+    private async void VerifyArchive(object sender, RoutedEventArgs args)
+    {
+        if (sourcePath is not { } pdf || sourceHash is not { } hash || busy)
+            return;
+        var picker = new OpenFileDialog
+        {
+            Title = "Выберите доверенные корневые сертификаты",
+            Filter = "Сертификаты (*.cer;*.crt;*.pem;*.der)|*.cer;*.crt;*.pem;*.der|Все файлы|*.*",
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        if (picker.ShowDialog(this) is not true)
+            return;
+        await VerifyArchiveAsync(pdf, hash, picker.FileNames);
+    }
+
+    internal async Task CheckArchiveAsync(string pdf, string rootCertificate)
+    {
+        await OpenPathAsync(pdf);
+        if (sourcePath is null || sourceHash is null || !ArchiveButton.IsEnabled)
+            throw new InvalidOperationException("The archive check is unavailable after opening the fixture.");
+        await VerifyArchiveAsync(sourcePath, sourceHash, [rootCertificate]);
+        if (!SignatureReport.Text.Contains("Архивные сведения подтверждены", StringComparison.Ordinal))
+            throw new InvalidOperationException(SignatureReport.Text);
+    }
+
+    private async Task VerifyArchiveAsync(string pdf, string hash, string[] roots)
+    {
+        SetBusy(true);
+        try
+        {
+            SignatureReport.Text = "Выполняется архивная проверка…";
+            string json = await PdfToolchain.Discover().InspectArchiveAsync(pdf, hash, roots);
+            using var report = JsonDocument.Parse(json);
+            SignatureReport.Text = report.RootElement.GetArrayLength() == 0
+                ? "Встроенные подписи не найдены."
+                : string.Join("\n\n", report.RootElement.EnumerateArray().Select(DescribeArchive));
+        }
+        catch (Exception error)
+        {
+            SignatureReport.Text = $"Архивная проверка недоступна. {error.Message}";
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private static string DescribeArchive(JsonElement entry)
+    {
+        string? profile = entry.GetProperty("result").GetString();
+        string result = profile switch
+        {
+            "OK" => "Проверка PAdES LTA пройдена.",
+            "insufficient_embedded_evidence" => "Недостаточно встроенных сведений для проверки PAdES LTA.",
+            "algorithm_not_supported_for_lta" => "Полная проверка PAdES LTA для этого алгоритма недоступна.",
+            _ => $"Результат проверки профиля — {profile}."
+        };
+        if (entry.TryGetProperty("archival_evidence", out var evidence))
+        {
+            string archival = evidence.GetString() switch
+            {
+                "verified_with_selected_roots" => "Архивные сведения подтверждены по выбранным корням.",
+                "signer_revoked" => "Сертификат подписанта отозван к дате метки документа.",
+                _ => "Архивные сведения не подтверждены."
+            };
+            result = $"{archival}\n{result}";
+        }
+        return $"{entry.GetProperty("field").GetString()}\n{result}";
     }
 
     private async Task<SignatureInfo[]?> VerifyCurrentAsync()

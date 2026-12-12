@@ -303,9 +303,13 @@ def main():
     parser.add_argument("--trust-root", action="append", type=Path, required=True)
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--assembly", type=Path, help="Also report Windows CMS and timestamp integrity for GOST.")
+    parser.add_argument("--expected-sha256")
     args = parser.parse_args()
     try:
-        result = inspect_lta(args.input.read_bytes(), [read_root(path) for path in args.trust_root],
+        source = args.input.read_bytes()
+        if args.expected_sha256 and sha256(source).hexdigest() != args.expected_sha256.lower():
+            raise ValueError("PDF changed after it was opened. Open it again.")
+        result = inspect_lta(source, [read_root(path) for path in args.trust_root],
                              dotnet=args.dotnet, assembly=args.assembly)
         print(json.dumps(result, indent=2))
     except Exception as error:
