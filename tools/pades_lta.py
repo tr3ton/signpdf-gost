@@ -185,6 +185,7 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
         oid = item.signer_info["digest_algorithm"]["algorithm"].dotted
         if oid in GOST_DIGESTS:
             entry["result"] = "algorithm_not_supported_for_lta"
+            entry["archival_evidence"] = "not_established"
             if assembly is not None:
                 if integrity is None:
                     integrity = inspect_signatures(reader, dotnet, assembly)
@@ -228,6 +229,15 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                     entry["signer_at_trusted_document_timestamp"] = inspect_signer_at(
                         item, time, roots, timestamp_dss[position], dotnet, assembly
                     )
+                    signer = entry["signer_at_trusted_document_timestamp"]
+                    revocation = signer.get("revocation_using_embedded_evidence")
+                    if revocation == "revoked":
+                        entry["archival_evidence"] = "signer_revoked"
+                    elif (revocation == "good_at_timestamp" and signature["docmdp_ok"] is True
+                          and signer.get("within_certificate_validity") is True
+                          and signer.get("chain_trusted") is True
+                          and integrity[position]["coverage"] == "ENTIRE_FILE"):
+                        entry["archival_evidence"] = "verified_with_selected_roots"
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
         elif evidence is None or not entry["later_document_timestamps"]:

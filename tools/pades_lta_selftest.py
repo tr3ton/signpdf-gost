@@ -199,15 +199,26 @@ def check_gost_timestamp(dotnet, assembly):
             signer = report["signer_at_trusted_document_timestamp"]
             assert signer["time"] == stamp["time"] and signer["chain_trusted"] is True, report
             assert signer["revocation_using_embedded_evidence"] == "good_at_timestamp", report
+        assert report["archival_evidence"] == expected, report
     revoked_tsa = gzip.decompress(base64.b64decode(parts["revoked_513_gzip"]))
     report, = inspect_lta(revoked_tsa, [root], dotnet=dotnet, assembly=assembly)
     stamp, = report["document_timestamp_integrity"]
     assert stamp["signature"] == "verified" and stamp["tsa_trust"] == "not_established", report
+    assert report["archival_evidence"] == "not_established", report
     revoked_signer = gzip.decompress(base64.b64decode(parts["revoked_514_gzip"]))
     report, = inspect_lta(revoked_signer, [root], dotnet=dotnet, assembly=assembly)
     stamp, = report["document_timestamp_integrity"]
     assert stamp["tsa_trust"] == "verified_with_selected_roots", report
     assert report["signer_at_trusted_document_timestamp"]["revocation_using_embedded_evidence"] == "revoked", report
+    assert report["archival_evidence"] == "signer_revoked", report
+    writer = IncrementalPdfFileWriter(io.BytesIO(pdf))
+    DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[root])
+    output = io.BytesIO()
+    writer.write(output)
+    assert output.getvalue() != pdf
+    report, = inspect_lta(output.getvalue(), [root], dotnet=dotnet, assembly=assembly)
+    assert report["document_timestamp_integrity"][0]["coverage"] == "ENTIRE_REVISION", report
+    assert report["archival_evidence"] == "not_established", report
     print("PASS: verified the GOST-512 timestamp and its archived trust chain with installed CSP.")
 
 
