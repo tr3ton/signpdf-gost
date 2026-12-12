@@ -179,6 +179,27 @@ def check_gost_ocsp(dotnet, assembly, original):
     print("PASS: installed CSP verified archived OCSP signed with GOST-512.")
 
 
+def check_gost_timestamp(dotnet, assembly):
+    sample = Path(__file__).with_name("fixtures") / "gost512-timestamp.json"
+    parts = json.loads(sample.read_text(encoding="ascii"))
+    pdf = gzip.decompress(base64.b64decode(parts["pdf_gzip"]))
+    root = x509.Certificate.load(base64.b64decode(parts["root"]))
+    changed = pdf.replace(b"30 30 re", b"31 30 re", 1)
+    assert changed != pdf
+    for data, roots, expected in (
+        (pdf, [root], "verified_with_selected_roots"),
+        (pdf, [], "not_established"),
+        (changed, [root], "not_established"),
+    ):
+        report, = inspect_lta(data, roots, dotnet=dotnet, assembly=assembly)
+        stamp, = report["document_timestamp_integrity"]
+        assert stamp["tsa_trust"] == expected, report
+        assert report["result"] == "algorithm_not_supported_for_lta", report
+        if expected == "verified_with_selected_roots":
+            assert report["signer_at_trusted_document_timestamp"]["time"] == stamp["time"], report
+    print("PASS: verified the GOST-512 timestamp and its archived trust chain with installed CSP.")
+
+
 def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
     now = datetime.now(timezone.utc)
     ca_name = subject("Synthetic LTA root")
@@ -226,6 +247,7 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         assert modified_timestamp["document_timestamp"]["signature"] == "unverified", modified_timestamp
     check_archived_crl()
     if check_csp:
+        check_gost_timestamp(dotnet, assembly)
         sample = Path(__file__).with_name("fixtures") / "pades-gost512.pdf.gz.b64"
         original = gzip.decompress(base64.b64decode(sample.read_bytes()))
         check_gost_crl(dotnet, assembly, original)

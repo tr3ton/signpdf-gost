@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from datetime import datetime
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -74,11 +75,19 @@ def read_root(path):
     return x509.Certificate.load(data, strict=True)
 
 
-def check_timestamp_trust(stamp, native_status, dss, roots):
+def check_timestamp_trust(stamp, native_status, dss, roots, dotnet, assembly):
     if native_status["signature"] != "verified" or dss is None or not roots:
         return "not_established"
     if stamp.signer_info["digest_algorithm"]["algorithm"].dotted in GOST_DIGESTS:
-        return "unsupported_algorithm"
+        certificate_info = extract_certificate_info(stamp.signed_data)
+        certificate = certificate_info.signer_cert
+        if sha256(certificate.dump()).hexdigest().upper() != native_status.get("certificate_sha256"):
+            return "not_established"
+        revocation = check_archived_revocation(
+            certificate, certificate_info.other_certs, datetime.fromisoformat(native_status["time"]), roots, dss,
+            signature_validator=CspSignatureValidator(dotnet, assembly),
+        )
+        return "verified_with_selected_roots" if revocation == "good_at_timestamp" else "not_established"
     try:
         context = dss.as_validation_context(dict(trust_roots=roots, allow_fetching=False, revocation_mode="require"))
         status = validate_pdf_timestamp(stamp, validation_context=context, skip_diff=True)
@@ -192,7 +201,7 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                         "signature": integrity[position]["document_timestamp"]["signature"],
                         "time": integrity[position]["document_timestamp"].get("time"),
                         "tsa_trust": check_timestamp_trust(
-                            signatures[position], integrity[position]["document_timestamp"], dss, roots
+                            signatures[position], integrity[position]["document_timestamp"], dss, roots, dotnet, assembly
                         ),
                     }
                     for position in later

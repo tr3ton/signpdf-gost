@@ -226,7 +226,8 @@ internal static class CertificateInspection
                 var certificates = new X509Certificate2Collection(tokenCertificates);
                 certificates.AddRange(extra);
                 var chain = InspectChain(tsa, certificates, roots, time, timestamp: true);
-                return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation);
+                return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation,
+                    Convert.ToHexString(SHA256.HashData(tsa.RawData)));
             }
             finally
             {
@@ -292,7 +293,7 @@ internal static class CertificateInspection
 
     private sealed record ChainReport(bool Trusted, string Revocation, string[] Flags, string[] Subjects);
     private sealed record TimestampReport(DateTimeOffset? Time, string? Authority,
-        string Signature, bool? ChainTrusted, string Revocation);
+        string Signature, bool? ChainTrusted, string Revocation, string? CertificateSha256 = null);
     private sealed record SignerReport(
         string? Subject,
         string? Issuer,
