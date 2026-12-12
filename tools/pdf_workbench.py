@@ -214,6 +214,15 @@ def check_fieldmdp_list(policy):
         raise ValueError("Invalid FieldMDP field list.")
 
 
+def read_lock_permission(lock, reader):
+    if "/P" not in lock:
+        return None
+    value = lock["/P"]
+    if reader.input_version < (2, 0) or not isinstance(value, int) or value not in (1, 2, 3):
+        raise ValueError("Invalid PDF 2.0 signature field lock permission.")
+    return MDPPerm(value)
+
+
 def check_document_permissions(reader, field, existing):
     permission_reference = None
     if "/Perms" in reader.root:
@@ -222,6 +231,7 @@ def check_document_permissions(reader, field, existing):
             raise ValueError("Certified PDFs require a previously created, permitted signature field.")
         permission_reference = permissions.get_value_as_reference("/DocMDP")
     certification_found = False
+    active_permission = None
     for previous in reader.embedded_signatures:
         refs = previous.sig_object["/Reference"] if "/Reference" in previous.sig_object else ()
         transforms = [ref.get_object().get("/TransformMethod") for ref in refs]
@@ -235,19 +245,29 @@ def check_document_permissions(reader, field, existing):
             if previous.docmdp_level not in (MDPPerm.FILL_FORMS, MDPPerm.ANNOTATE):
                 raise ValueError("The PDF certification prevents signing an existing field.")
             certification_found = True
+            active_permission = previous.docmdp_level
         lock = previous.sig_field["/Lock"] if "/Lock" in previous.sig_field else None
         if "/FieldMDP" in transforms:
             policy = previous.fieldmdp
             check_fieldmdp_list(policy)
             if lock is not None:
-                if "/P" in lock or FieldMDPSpec.from_pdf_object(lock) != policy:
+                if FieldMDPSpec.from_pdf_object(lock) != policy:
                     raise ValueError("The signature field lock differs from the signed policy.")
+                permission = read_lock_permission(lock, reader)
+                if permission is not None:
+                    if (is_certification and previous.docmdp_level != permission
+                            or active_permission is not None and permission.value > active_permission.value):
+                        raise ValueError("The signature field lock conflicts with the document permissions.")
+                    if permission == MDPPerm.NO_CHANGES:
+                        raise ValueError("The signature field lock prevents further signatures.")
+                    active_permission = permission
             if not existing or policy.is_locked(field):
                 raise ValueError("FieldMDP only permits signing an existing, unlocked field.")
         elif lock is not None or ("/Reference" in previous.sig_object and not transforms):
             raise ValueError("Unsupported signature lock or empty transform list.")
     if permission_reference is not None and not certification_found:
         raise ValueError("The referenced certification signature could not be established.")
+    return active_permission
 
 def check_seed_values(seed, subfilter, gost):
     if (not isinstance(seed, generic.DictionaryObject)
@@ -295,7 +315,7 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
     writer = IncrementalPdfFileWriter(io.BytesIO(source), strict=True)
     if writer.prev.security_handler is not None:
         raise ValueError("Encrypted PDFs are outside the signing prototype.")
-    check_document_permissions(writer.prev, field, existing)
+    active_permission = check_document_permissions(writer.prev, field, existing)
 
     if not existing and any(enumerate_sig_fields(writer, with_name=field)):
         raise ValueError("Field already exists. Select it with --existing.")
@@ -323,9 +343,12 @@ def prepare_pdf(source, field, existing, page, box, viewport_box, font, certific
     mdp_setup = None
     if "/Lock" in selected:
         lock = selected["/Lock"]
-        if (not isinstance(lock, generic.DictionaryObject) or set(lock) - {"/Type", "/Action", "/Fields"}
+        if (not isinstance(lock, generic.DictionaryObject) or set(lock) - {"/Type", "/Action", "/Fields", "/P"}
                 or lock.get("/Type", "/SigFieldLock") != "/SigFieldLock"):
             raise ValueError("Unsupported signature field lock.")
+        permission = read_lock_permission(lock, writer.prev)
+        if permission is not None and active_permission is not None and permission.value > active_permission.value:
+            raise ValueError("The signature field lock would relax the document permissions.")
         policy = FieldMDPSpec.from_pdf_object(lock)
         check_fieldmdp_list(policy)
         mdp_setup = SigMDPSetup(md_algorithm="sha256", field_lock=policy)

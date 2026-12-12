@@ -163,6 +163,44 @@ def check_seed_requirements(dotnet, assembly):
                 assert not output.exists()
 
 
+def check_document_lock_permission(dotnet, assembly):
+    source = fixture(True)
+    source = b"%PDF-2.0" + source[8:]
+    for level in (1, 2):
+        writer = IncrementalPdfFileWriter(io.BytesIO(source))
+        for field in ("Locking", "Unlocked"):
+            append_signature_field(writer, SigFieldSpec(
+                field, field_mdp_spec=FieldMDPSpec(FieldMDPAction.INCLUDE, ["Existing"])
+            ))
+            _, _, reference = next(enumerate_sig_fields(writer, with_name=field))
+            lock = reference.get_object()["/Lock"]
+            lock[generic.pdf_name("/P")] = generic.NumberObject(level if field == "Locking" else 3)
+            writer.update_container(lock)
+        append_signature_field(writer, SigFieldSpec("Plain"))
+        output = io.BytesIO()
+        writer.write(output)
+        with tempfile.TemporaryDirectory() as work:
+            first = Path(work) / "first.pdf"
+            second = Path(work) / "second.pdf"
+            sign_pdf(output.getvalue(), first, "Locking", True, dotnet, assembly)
+            signed, = PdfFileReader(io.BytesIO(first.read_bytes())).embedded_signatures
+            assert signed.docmdp_level.value == level
+            for field, rejected in (("Plain", level == 1), ("Unlocked", True)):
+                if rejected:
+                    with patch("pdf_workbench.subprocess.run") as backend:
+                        try:
+                            sign_pdf(first.read_bytes(), second, field, True, dotnet, assembly)
+                        except ValueError as error:
+                            assert "prevents further signatures" in str(error) or "would relax" in str(error), error
+                        else:
+                            raise AssertionError("The document-wide permission was bypassed.")
+                        backend.assert_not_called()
+                else:
+                    reports = sign_pdf(first.read_bytes(), second, field, True, dotnet, assembly)
+                    assert all(report["docmdp_ok"] and report["cryptographically_valid"] for report in reports)
+                    second.unlink()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dotnet", default="dotnet")
@@ -172,4 +210,5 @@ if __name__ == "__main__":
     check_fieldmdp(args.dotnet, args.assembly)
     check_own_field_lock(args.dotnet, args.assembly)
     check_seed_requirements(args.dotnet, args.assembly)
+    check_document_lock_permission(args.dotnet, args.assembly)
     print("PASS: existing fields respect DocMDP, FieldMDP, and supported mandatory seed values.")
