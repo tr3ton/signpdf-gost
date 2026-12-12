@@ -17,7 +17,7 @@ from pyhanko.sign.signers import PdfSignatureMetadata, PdfSigner, SimpleSigner
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 
 from pades_lta_selftest import key, make_certificate, private_data, subject
-from pdf_workbench import sign_pdf
+from pdf_workbench import check_document_permissions, sign_pdf
 from stage2_selftest import fixture
 
 
@@ -185,6 +185,19 @@ def check_document_lock_permission(dotnet, assembly):
             sign_pdf(output.getvalue(), first, "Locking", True, dotnet, assembly)
             signed, = PdfFileReader(io.BytesIO(first.read_bytes())).embedded_signatures
             assert signed.docmdp_level.value == level
+            altered = IncrementalPdfFileWriter(io.BytesIO(first.read_bytes()))
+            _, _, field_reference = next(enumerate_sig_fields(altered, with_name="Locking"))
+            altered_lock = field_reference.get_object()["/Lock"]
+            altered_lock[generic.pdf_name("/P")] = generic.NumberObject(3)
+            altered.update_container(altered_lock)
+            revision = io.BytesIO()
+            altered.write(revision)
+            try:
+                check_document_permissions(PdfFileReader(io.BytesIO(revision.getvalue())), "Plain", True)
+            except ValueError as error:
+                assert "lock changed after signing" in str(error), error
+            else:
+                raise AssertionError("A later revision replaced the signed lock policy.")
             for field, rejected in (("Plain", level == 1), ("Unlocked", True)):
                 if rejected:
                     with patch("pdf_workbench.subprocess.run") as backend:
