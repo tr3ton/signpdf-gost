@@ -6,11 +6,13 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 from pyhanko.pdf_utils.reader import PdfFileReader
 
 from pdf_batch import plan_batch, run_batch
-from pdf_workbench import inspect_signatures
+from pdf_workbench import inspect_signatures, sign_pdf
 from stage2_selftest import fixture
 
 
@@ -72,6 +74,31 @@ def main():
         assert cancelled["state"] == "cancelled"
         assert all(row["status"] == "cancelled" for row in cancelled["documents"])
         assert not (folder / "cancelled").exists()
+
+        provider_inputs = folder / "provider-inputs"
+        provider_inputs.mkdir()
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            (provider_inputs / name).write_bytes(pdf)
+        provider_output = folder / "provider-output"
+        provider_plan = plan_batch([provider_inputs], provider_output)
+        def sign_with_cancel(*values, **options):
+            if values[1].name.startswith("a-"):
+                return sign_pdf(*values, **(options | {"gost_thumbprint": None}))
+            with patch("pdf_workbench.describe_test_certificate", return_value=None), patch(
+                "pdf_workbench.subprocess.run", return_value=CompletedProcess([], 3, stderr="Cancelled (0x8010006E).")
+            ) as backend:
+                try:
+                    return sign_pdf(*values, **options)
+                finally:
+                    backend.assert_called_once()
+        provider_report = folder / "provider-cancelled.json"
+        with patch("pdf_batch.sign_pdf", side_effect=sign_with_cancel) as batch_sign:
+            cancelled = run_batch(provider_plan, provider_report, args.dotnet, args.assembly,
+                                  gost_thumbprint="a" * 40)
+        assert batch_sign.call_count == 2
+        assert cancelled["state"] == "cancelled" and json.loads(provider_report.read_bytes()) == cancelled
+        assert [row["status"] for row in cancelled["documents"]] == ["signed", "interrupted", "cancelled"]
+        assert [path.name for path in provider_output.glob("*.pdf")] == ["a-test-signed.pdf"]
     print("PASS: review selection, collisions, changed inputs, nested folders, independent failures, cancellation.")
 
 

@@ -126,6 +126,11 @@ try
     }
     return 0;
 }
+catch (OperationCanceledException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 3;
+}
 catch (Exception error)
 {
     Console.Error.WriteLine(error.Message);

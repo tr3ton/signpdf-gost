@@ -199,6 +199,8 @@ internal sealed record PdfToolchain(string Python, string Workbench, string Dotn
             process.StandardInput.Close();
         }
         await Task.WhenAll(process.WaitForExitAsync(), stdout, stderr);
+        if (process.ExitCode == 3 && arguments.Length > 1 && arguments[1] == "sign-test-gost")
+            throw new OperationCanceledException("Подписание отменено в окне криптопровайдера.");
         if (process.ExitCode != 0 && process.ExitCode != acceptedExitCode)
             throw new InvalidOperationException((await stderr).Trim());
         return await stdout;

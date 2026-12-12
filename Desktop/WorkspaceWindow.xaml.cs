@@ -1014,6 +1014,11 @@ public partial class WorkspaceWindow : Window
             Status.Text = $"Тестовая копия сохранена: {output}";
             return true;
         }
+        catch (OperationCanceledException error)
+        {
+            Status.Text = error.Message;
+            return false;
+        }
         catch (Exception error)
         {
             Status.Text = $"Не удалось сохранить тестовую копию. {error.Message}";

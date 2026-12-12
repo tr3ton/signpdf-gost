@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from pdf_workbench import read_stamp, save_new, sign_pdf
+from pdf_workbench import SigningCancelled, read_stamp, save_new, sign_pdf
 
 
 def canonical(path):
@@ -162,9 +162,9 @@ def run_batch(plan, report, dotnet, assembly, *, cancel_file=None, gost_thumbpri
                      gost_thumbprint=gost_thumbprint)
             item["status"] = "signed"
             item["reason"] = None
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, SigningCancelled) as error:
             item["status"] = "interrupted"
-            item["reason"] = "Signing was interrupted by the operator."
+            item["reason"] = str(error) or "Signing was interrupted by the operator."
             result["state"] = "cancelled"
             break
         except Exception as error:

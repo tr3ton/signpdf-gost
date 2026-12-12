@@ -267,9 +267,12 @@ internal static unsafe class WindowsCrypto
         }
     }
 
-    private static CryptographicException LastError(string operation)
+    private static Exception LastError(string operation)
     {
         int error = Marshal.GetLastPInvokeError();
+        if (operation == nameof(CryptSignMessage) &&
+            error is 1223 or unchecked((int)0x800704C7) or unchecked((int)0x8010006E))
+            return new OperationCanceledException($"Signing cancelled by the operator (0x{error:X8}).");
         string diagnostic = operation == nameof(CryptSignMessage) && error == 1627
             ? " Check the CryptoPro CSP license and access to the selected key."
             : "";

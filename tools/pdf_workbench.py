@@ -34,6 +34,11 @@ GOST_DIGESTS = {"1.2.643.2.2.9", "1.2.643.7.1.1.2.2", "1.2.643.7.1.1.2.3"}
 
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SIGNING_CANCELLED_EXIT_CODE = 3
+
+
+class SigningCancelled(Exception):
+    """The operator cancelled the cryptographic provider's signing operation."""
 
 
 def backend_command(dotnet, assembly):
@@ -660,6 +665,8 @@ def sign_pdf(source, output, field, existing, dotnet, assembly, *,
                 result = subprocess.run([*command, *arguments], stdout=subprocess.DEVNULL,
                                         stderr=subprocess.PIPE, text=True, creationflags=CREATE_NO_WINDOW)
                 if result.returncode:
+                    if gost and arguments is sign_args and result.returncode == SIGNING_CANCELLED_EXIT_CODE:
+                        raise SigningCancelled(result.stderr.strip() or "Signing cancelled by the operator.")
                     raise ValueError(result.stderr.strip() or f"CMS backend failed (exit {result.returncode}).")
             embedder.send(cms.read_bytes())
         result = stream.getvalue()
@@ -768,6 +775,9 @@ def main():
                 page=args.page, box=args.box, viewport_box=args.viewport_box, font=args.font,
                 gost_thumbprint=args.test_thumbprint, stamp=read_stamp(args.stamp_profile), pades=args.pades_b_b,
             )
+    except SigningCancelled as error:
+        print(str(error), file=sys.stderr)
+        return SIGNING_CANCELLED_EXIT_CODE
     except Exception as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 1
