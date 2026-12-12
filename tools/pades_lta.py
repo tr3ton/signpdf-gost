@@ -275,6 +275,13 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                 entry["signature_timestamp_integrity"] = inspect_signature_timestamps(
                     item, dotnet, assembly, roots, archive
                 )
+                entry["signer_at_trusted_signature_timestamp"] = {"result": "not_established"}
+                signature_times = [stamp["time"] for stamp in entry["signature_timestamp_integrity"]
+                                   if stamp["tsa_trust"] == "verified_with_selected_roots"]
+                if archive is not None and signature_times:
+                    entry["signer_at_trusted_signature_timestamp"] = inspect_signer_at(
+                        item, min(signature_times, key=datetime.fromisoformat), roots, archive[1], dotnet, assembly
+                    )
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
         elif evidence is None or not entry["later_document_timestamps"]:

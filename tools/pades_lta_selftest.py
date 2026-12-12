@@ -205,6 +205,11 @@ def check_gost_timestamp(dotnet, assembly):
             signer = report["signer_at_trusted_document_timestamp"]
             assert signer["time"] == stamp["time"] and signer["chain_trusted"] is True, report
             assert signer["revocation_using_embedded_evidence"] == "good_at_timestamp", report
+            historical = report["signer_at_trusted_signature_timestamp"]
+            assert historical["time"] == signature_stamp["time"] and historical["chain_trusted"] is True, report
+            assert historical["revocation_using_embedded_evidence"] == "good_at_timestamp", report
+        else:
+            assert report["signer_at_trusted_signature_timestamp"]["result"] == "not_established", report
         assert report["archival_evidence"] == expected, report
         if data == changed:
             assert report["pdf_signature_integrity"]["cryptographically_valid"] is False, report
@@ -218,6 +223,7 @@ def check_gost_timestamp(dotnet, assembly):
     stamp, = report["document_timestamp_integrity"]
     assert stamp["tsa_trust"] == "verified_with_selected_roots", report
     assert report["signer_at_trusted_document_timestamp"]["revocation_using_embedded_evidence"] == "revoked", report
+    assert report["signer_at_trusted_signature_timestamp"]["revocation_using_embedded_evidence"] == "good_at_timestamp", report
     assert report["archival_evidence"] == "signer_revoked", report
     writer = IncrementalPdfFileWriter(io.BytesIO(pdf))
     DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[root])
