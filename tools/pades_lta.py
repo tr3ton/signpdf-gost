@@ -165,6 +165,7 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
     signatures = reader.embedded_signatures
     stamps = [(index, item) for index, item in enumerate(signatures)
               if item.sig_object.get("/Type") == "/DocTimeStamp"]
+    timestamp_dss = {}
     policy = CertValidationPolicySpec(SimpleTrustManager.build(trust_roots=roots),
                                       CertRevTrustPolicy(REQUIRE_REVINFO))
     offline = RevocationInfoGatheringSpec(
@@ -188,6 +189,15 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                 if integrity is None:
                     integrity = inspect_signatures(reader, dotnet, assembly)
                 signature = integrity[index]
+                for position in later:
+                    if position not in timestamp_dss:
+                        revision = signatures[position].signed_revision
+                        try:
+                            timestamp_dss[position] = DocumentSecurityStore.read_dss(
+                                reader.get_historical_resolver(revision)
+                            )
+                        except NoDSSFoundError:
+                            timestamp_dss[position] = None
                 entry["pdf_signature_integrity"] = {
                     "coverage": signature["coverage"],
                     "cryptographically_valid": signature["cryptographically_valid"],
@@ -201,19 +211,22 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                         "signature": integrity[position]["document_timestamp"]["signature"],
                         "time": integrity[position]["document_timestamp"].get("time"),
                         "tsa_trust": check_timestamp_trust(
-                            signatures[position], integrity[position]["document_timestamp"], dss, roots, dotnet, assembly
+                            signatures[position], integrity[position]["document_timestamp"],
+                            timestamp_dss[position], roots, dotnet, assembly
                         ),
                     }
                     for position in later
                 ]
                 entry["signer_at_trusted_document_timestamp"] = {"result": "not_established"}
-                trusted_times = [stamp["time"] for stamp in entry["document_timestamp_integrity"]
+                trusted_times = [(stamp["time"], position)
+                                 for stamp, position in zip(entry["document_timestamp_integrity"], later)
                                  if stamp["time"] and stamp["tsa_trust"] == "verified_with_selected_roots"]
                 markers = signature["pades_baseline_markers"]
                 if (signature["cryptographically_valid"] is True and trusted_times
                         and markers and markers["cms_certificate_binding"] is True):
+                    time, position = min(trusted_times, key=lambda pair: datetime.fromisoformat(pair[0]))
                     entry["signer_at_trusted_document_timestamp"] = inspect_signer_at(
-                        item, min(trusted_times, key=datetime.fromisoformat), roots, dss, dotnet, assembly
+                        item, time, roots, timestamp_dss[position], dotnet, assembly
                     )
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"

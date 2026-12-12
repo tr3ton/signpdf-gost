@@ -272,6 +272,25 @@ def check_lta(dotnet="dotnet", assembly=None, *, check_csp=False):
         untrusted, = inspect_lta(timestamped, [], dotnet=dotnet, assembly=assembly)
         assert untrusted["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", untrusted
         assert untrusted["signer_at_trusted_document_timestamp"]["result"] == "not_established", untrusted
+        unstored = asyncio.run(PdfTimeStamper(timestamper).async_timestamp_pdf(
+            IncrementalPdfFileWriter(io.BytesIO(original)), "sha256"
+        )).getvalue()
+        writer = IncrementalPdfFileWriter(io.BytesIO(unstored))
+        DocumentSecurityStore.supply_dss_in_writer(writer, None, certs=[tsa], crls=[revocation])
+        output = io.BytesIO()
+        writer.write(output)
+        late, = inspect_lta(output.getvalue(), [root], dotnet=dotnet, assembly=assembly)
+        assert late["dss"]["crls"] > 0, late
+        assert late["document_timestamp_integrity"][0]["signature"] == "verified", late
+        assert late["document_timestamp_integrity"][0]["tsa_trust"] == "not_established", late
+        assert late["signer_at_trusted_document_timestamp"]["result"] == "not_established", late
+        covered = asyncio.run(PdfTimeStamper(timestamper).async_timestamp_pdf(
+            IncrementalPdfFileWriter(io.BytesIO(output.getvalue())), "sha256"
+        )).getvalue()
+        renewed, = inspect_lta(covered, [root], dotnet=dotnet, assembly=assembly)
+        assert [stamp["tsa_trust"] for stamp in renewed["document_timestamp_integrity"]] == [
+            "not_established", "verified_with_selected_roots",
+        ], renewed
         changed = timestamped.replace(b"30 30 re", b"31 30 re", 1)
         assert changed != timestamped
         altered, = inspect_lta(changed, [root], dotnet=dotnet, assembly=assembly)
