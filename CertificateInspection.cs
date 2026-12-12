@@ -173,7 +173,8 @@ internal static class CertificateInspection
                 {
                     certificates.AddRange(extra);
                     var chain = InspectChain(tsa, certificates, roots, time, timestamp: true);
-                    return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation);
+                    return new TimestampReport(time, tsa.Subject, "verified", chain.Trusted, chain.Revocation,
+                        Convert.ToHexString(SHA256.HashData(tsa.RawData)));
                 }
                 finally
                 {

@@ -193,6 +193,12 @@ def check_gost_timestamp(dotnet, assembly):
     ):
         report, = inspect_lta(data, roots, dotnet=dotnet, assembly=assembly)
         stamp, = report["document_timestamp_integrity"]
+        signature_stamp, = report["signature_timestamp_integrity"]
+        assert signature_stamp["signature"] == "verified", report
+        assert signature_stamp["tsa_trust"] == expected, report
+        assert datetime.fromisoformat(signature_stamp["time"]) < datetime.fromisoformat(
+            "2026-11-30T00:00:00+00:00"
+        ), report
         assert stamp["tsa_trust"] == expected, report
         assert report["result"] == "algorithm_not_supported_for_lta", report
         if expected == "verified_with_selected_roots":
@@ -200,6 +206,8 @@ def check_gost_timestamp(dotnet, assembly):
             assert signer["time"] == stamp["time"] and signer["chain_trusted"] is True, report
             assert signer["revocation_using_embedded_evidence"] == "good_at_timestamp", report
         assert report["archival_evidence"] == expected, report
+        if data == changed:
+            assert report["pdf_signature_integrity"]["cryptographically_valid"] is False, report
     revoked_tsa = gzip.decompress(base64.b64decode(parts["revoked_513_gzip"]))
     report, = inspect_lta(revoked_tsa, [root], dotnet=dotnet, assembly=assembly)
     stamp, = report["document_timestamp_integrity"]

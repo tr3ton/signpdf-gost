@@ -79,15 +79,7 @@ def check_timestamp_trust(stamp, native_status, dss, roots, dotnet, assembly):
     if native_status["signature"] != "verified" or dss is None or not roots:
         return "not_established"
     if stamp.signer_info["digest_algorithm"]["algorithm"].dotted in GOST_DIGESTS:
-        certificate_info = extract_certificate_info(stamp.signed_data)
-        certificate = certificate_info.signer_cert
-        if sha256(certificate.dump()).hexdigest().upper() != native_status.get("certificate_sha256"):
-            return "not_established"
-        revocation = check_archived_revocation(
-            certificate, certificate_info.other_certs, datetime.fromisoformat(native_status["time"]), roots, dss,
-            signature_validator=CspSignatureValidator(dotnet, assembly),
-        )
-        return "verified_with_selected_roots" if revocation == "good_at_timestamp" else "not_established"
+        return check_timestamp_certificate_trust(stamp.signed_data, native_status, dss, roots, dotnet, assembly)
     try:
         context = dss.as_validation_context(dict(trust_roots=roots, allow_fetching=False, revocation_mode="require"))
         status = validate_pdf_timestamp(stamp, validation_context=context, skip_diff=True)
@@ -96,6 +88,18 @@ def check_timestamp_trust(stamp, native_status, dss, roots, dotnet, assembly):
     if not (status.intact and status.valid and status.trusted):
         return "not_established"
     return "verified_with_selected_roots"
+
+
+def check_timestamp_certificate_trust(signed_data, native_status, dss, roots, dotnet, assembly):
+    certificate_info = extract_certificate_info(signed_data)
+    certificate = certificate_info.signer_cert
+    if sha256(certificate.dump()).hexdigest().upper() != native_status.get("certificate_sha256"):
+        return "not_established"
+    revocation = check_archived_revocation(
+        certificate, certificate_info.other_certs, datetime.fromisoformat(native_status["time"]), roots, dss,
+        signature_validator=CspSignatureValidator(dotnet, assembly),
+    )
+    return "verified_with_selected_roots" if revocation == "good_at_timestamp" else "not_established"
 
 
 def inspect_signer_at(signature, time, roots, dss, dotnet, assembly):
@@ -133,6 +137,34 @@ def inspect_signer_at(signature, time, roots, dss, dotnet, assembly):
         ),
         "chain_flags": signer["chain_flags"],
     }
+
+
+def inspect_signature_timestamps(signature, dotnet, assembly, roots, archive=None):
+    signer = signature.signer_info
+    tokens = [token for attribute in signer["unsigned_attrs"]
+              if attribute["type"].native == "signature_time_stamp_token"
+              for token in attribute["values"]]
+    if not tokens:
+        return []
+    reports = []
+    with tempfile.TemporaryDirectory(prefix="signpdf-signature-timestamp-") as directory:
+        stamped = Path(directory) / "signature.bin"
+        token_path = Path(directory) / "timestamp.der"
+        stamped.write_bytes(signer["signature"].native)
+        command = [*backend_command(dotnet, assembly), "inspect-document-timestamp", str(stamped), str(token_path)]
+        for token in tokens:
+            token_path.write_bytes(token.dump())
+            result = subprocess.run(command, capture_output=True, creationflags=CREATE_NO_WINDOW)
+            report = json.loads(result.stdout) if result.returncode == 0 else {"signature": "unavailable"}
+            report["tsa_trust"] = "not_established"
+            if archive is not None and report["signature"] == "verified":
+                archive_time, dss = archive
+                if datetime.fromisoformat(report["time"]) <= datetime.fromisoformat(archive_time):
+                    report["tsa_trust"] = check_timestamp_certificate_trust(
+                        token["content"], report, dss, roots, dotnet, assembly
+                    )
+            reports.append(report)
+    return reports
 
 
 def check_archived_revocation(certificate, intermediates, time, roots, dss, *, signature_validator=None):
@@ -223,9 +255,11 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                                  for stamp, position in zip(entry["document_timestamp_integrity"], later)
                                  if stamp["time"] and stamp["tsa_trust"] == "verified_with_selected_roots"]
                 markers = signature["pades_baseline_markers"]
+                archive = None
                 if (signature["cryptographically_valid"] is True and trusted_times
                         and markers and markers["cms_certificate_binding"] is True):
                     time, position = min(trusted_times, key=lambda pair: datetime.fromisoformat(pair[0]))
+                    archive = time, timestamp_dss[position]
                     entry["signer_at_trusted_document_timestamp"] = inspect_signer_at(
                         item, time, roots, timestamp_dss[position], dotnet, assembly
                     )
@@ -238,6 +272,9 @@ def inspect_lta(source, roots, *, dotnet=None, assembly=None):
                           and signer.get("chain_trusted") is True
                           and integrity[position]["coverage"] == "ENTIRE_FILE"):
                         entry["archival_evidence"] = "verified_with_selected_roots"
+                entry["signature_timestamp_integrity"] = inspect_signature_timestamps(
+                    item, dotnet, assembly, roots, archive
+                )
         elif item.sig_object.get("/SubFilter") != "/ETSI.CAdES.detached":
             entry["result"] = "not_pades_cades_subfilter"
         elif evidence is None or not entry["later_document_timestamps"]:
